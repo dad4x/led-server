@@ -375,10 +375,21 @@ function renderGroups() {
     card.querySelector('.muted').textContent =
       members.length === 0 ? 'no devices' : onlineCount === 0 ? 'offline' : onlineCount === members.length ? 'online' : 'partial';
     const [onB, offB, colour, delB] = card.querySelectorAll('button, input');
-    // A group's color picker is a write-only trigger, not a readout - there's no single
-    // "current color" for a group of devices, so it isn't sampled from anything. Picking
-    // one here applies it to every member immediately; devices show their real color.
-    if (lastGroupColor.has(g)) colour.value = lastGroupColor.get(g);
+    // Unlike color, a group's program has a real answer worth showing: if every member
+    // is actually running the same program, display it; otherwise fall back to 'color'
+    // since there's no single truth to show for a mixed group.
+    const memberPrograms = members.map((d) => d.program);
+    const uniformProgram = memberPrograms.length && memberPrograms.every((p) => p === memberPrograms[0]) ? memberPrograms[0] : 'color';
+    // A static group color picker is write-only (there's no single "current color" for a
+    // group, so picking one just applies it to every member). But when the group's running
+    // a fade, show it actually fading - sample a member's live color rather than sitting
+    // on a stale write-only value.
+    if (uniformProgram !== 'color') {
+      const sample = members.find((d) => d.color);
+      if (sample) colour.value = rgbToHex(sample.color);
+    } else if (lastGroupColor.has(g)) {
+      colour.value = lastGroupColor.get(g);
+    }
     onB.onclick = () => act('/api/groups/' + encodeURIComponent(g) + '/power', { on: true });
     offB.onclick = () => act('/api/groups/' + encodeURIComponent(g) + '/power', { on: false });
     colour.onchange = () => {
@@ -387,11 +398,6 @@ function renderGroups() {
       act('/api/groups/' + encodeURIComponent(g) + '/color', { r, g: b2, b: b3 });
     };
     const programSelect = card.querySelector('select.program');
-    // Unlike color, a group's program has a real answer worth showing: if every member
-    // is actually running the same program, display it; otherwise fall back to 'color'
-    // since there's no single truth to show for a mixed group.
-    const memberPrograms = members.map((d) => d.program);
-    const uniformProgram = memberPrograms.length && memberPrograms.every((p) => p === memberPrograms[0]) ? memberPrograms[0] : 'color';
     addProgramOptions(programSelect, uniformProgram);
     programSelect.onchange = () => act('/api/groups/' + encodeURIComponent(g) + '/program', { program: programSelect.value });
     if (g === 'all') {
