@@ -387,7 +387,12 @@ function renderGroups() {
       act('/api/groups/' + encodeURIComponent(g) + '/color', { r, g: b2, b: b3 });
     };
     const programSelect = card.querySelector('select.program');
-    addProgramOptions(programSelect, 'color');
+    // Unlike color, a group's program has a real answer worth showing: if every member
+    // is actually running the same program, display it; otherwise fall back to 'color'
+    // since there's no single truth to show for a mixed group.
+    const memberPrograms = members.map((d) => d.program);
+    const uniformProgram = memberPrograms.length && memberPrograms.every((p) => p === memberPrograms[0]) ? memberPrograms[0] : 'color';
+    addProgramOptions(programSelect, uniformProgram);
     programSelect.onchange = () => act('/api/groups/' + encodeURIComponent(g) + '/program', { program: programSelect.value });
     if (g === 'all') {
       // 'all' can never be deleted, so this slot - otherwise an admin-only delete -
