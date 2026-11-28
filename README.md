@@ -7,7 +7,7 @@ on the LAN by MAC address and serves a mobile control page.
 
 - `server.js` - HTTP server, discovery, per-device command queue
 - `public/index.html` - mobile control page
-- `devices.json` - registry keyed by MAC (name, group, last known IP); edit or use the API to add devices
+- `devices.json` - registry keyed by MAC (name, groups, last known IP), plus a `__groups__` list of defined group names; edit or use the API
 
 ## Run
 
@@ -20,14 +20,25 @@ The server must be on the same subnet as the controllers, because discovery uses
 
 ## API
 
-- `GET /api/devices` - list devices (online state, current IP, model)
+- `GET /api/devices` - list devices (online state, current IP, model, group membership)
 - `POST /api/discover` - rescan now
 - `POST /api/devices/:mac/power` with `{"on": true}` or `{"on": false}`
 - `POST /api/devices/:mac/color` with `{"r":255,"g":0,"b":0}`
-- `POST /api/devices/:mac` with `{"name":"Desk","group":"living"}` - name or group a device
-- `POST /api/groups/:group/power` and `/color` - `all` targets every registered device
+- `POST /api/devices/:mac` with `{"name":"Desk"}` - rename a device
+- `GET /api/groups` - list group names; always starts with the built-in `all`
+- `POST /api/groups` with `{"name":"living"}` - define a new group
+- `DELETE /api/groups/:group` - delete a group (removes it from every device's membership); `all` can't be deleted
+- `POST /api/devices/:mac/groups/:group` / `DELETE /api/devices/:mac/groups/:group` - add/remove a device from a group (a device can belong to several groups)
+- `POST /api/groups/:group/power` and `/color` - `all` targets every registered device regardless of membership
 
 Send the token as `Authorization: Bearer <token>` when `LED_TOKEN` is set.
+
+### Admin mode
+
+The page has an Admin toggle (top right). It's UI-only, backed by the same shared token
+everyone has via the invite link below - it just shows/hides the rename button and group
+management controls, it doesn't restrict the API. Good enough for a household; don't rely
+on it if people outside the family have the token.
 
 ### Adding family phones without typing the token
 
@@ -44,7 +55,8 @@ of the visible URL; after that the page just works like a bookmark/home-screen i
 
 ## Run as a service (systemd)
 
-Create `/etc/systemd/system/led-server.service`:
+Runs well as a **user** service (no root needed) backed by `loginctl enable-linger <user>`
+so it starts at boot and survives logout. Create `~/.config/systemd/user/led-server.service`:
 
     [Unit]
     Description=LED controller server
@@ -52,13 +64,22 @@ Create `/etc/systemd/system/led-server.service`:
     Wants=network-online.target
 
     [Service]
-    WorkingDirectory=/opt/led-server
+    WorkingDirectory=/home/<you>/src/led-server
     ExecStart=/usr/bin/node server.js
     Environment=PORT=8080
     Environment=LED_TOKEN=choose-a-secret
     Restart=on-failure
 
     [Install]
-    WantedBy=multi-user.target
+    WantedBy=default.target
 
-Then `sudo systemctl daemon-reload && sudo systemctl enable --now led-server`.
+Then:
+
+    loginctl enable-linger $(whoami)   # once, if not already enabled - check with: loginctl show-user $(whoami)
+    systemctl --user daemon-reload
+    systemctl --user enable --now led-server
+
+Logs: `journalctl --user -u led-server -f`. Status/restart: `systemctl --user status|restart led-server`.
+
+(A system-wide unit under `/etc/systemd/system/` with `sudo systemctl enable --now` and
+`WantedBy=multi-user.target` works too, if you'd rather it run as its own system user.)

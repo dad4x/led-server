@@ -22,8 +22,12 @@ const CONTROL_PORT = 5577;
 const DISCOVERY_EVERY_MS = 5 * 60 * 1000;
 const GAP_BETWEEN_COMMANDS_MS = 150;
 
-// Registry (saved to devices.json): { "<MAC>": { name, group, ip } }
+const ALL_GROUP = 'all'; // virtual group matching every registered device; not stored, can't be edited
+
+// Registry (saved to devices.json): { "<MAC>": { name, groups, ip }, "__groups__": [name, ...] }
 let registry = {};
+// Defined group names (devices can belong to any number of these).
+let groupsList = [];
 // Devices that answered the most recent discovery: MAC -> { ip, model, lastSeen }
 const live = new Map();
 
@@ -32,16 +36,33 @@ function normalizeMac(s) {
   return hex.length === 12 ? hex : null;
 }
 
+function validGroupName(name) {
+  const trimmed = typeof name === 'string' ? name.trim().slice(0, 40) : '';
+  if (!trimmed || trimmed.toLowerCase() === ALL_GROUP) return null;
+  return trimmed;
+}
+
 function loadRegistry() {
+  let raw = {};
   try {
-    return JSON.parse(fs.readFileSync(REGISTRY_FILE, 'utf8'));
+    raw = JSON.parse(fs.readFileSync(REGISTRY_FILE, 'utf8'));
   } catch {
-    return {};
+    raw = {};
   }
+  const groups = Array.isArray(raw.__groups__) ? raw.__groups__.slice() : [];
+  const devices = {};
+  for (const [mac, rec] of Object.entries(raw)) {
+    if (mac === '__groups__') continue;
+    // Older files stored a single `group` string; fold it into `groups` on load.
+    const deviceGroups = Array.isArray(rec.groups) ? rec.groups.slice() : rec.group ? [rec.group] : [];
+    for (const g of deviceGroups) if (!groups.includes(g)) groups.push(g);
+    devices[mac] = { name: rec.name || null, groups: deviceGroups, ip: rec.ip || null };
+  }
+  return { devices, groups };
 }
 
 function saveRegistry() {
-  fs.writeFileSync(REGISTRY_FILE, JSON.stringify(registry, null, 2));
+  fs.writeFileSync(REGISTRY_FILE, JSON.stringify({ ...registry, __groups__: groupsList }, null, 2));
 }
 
 // ---- Discovery -------------------------------------------------------------
@@ -194,7 +215,7 @@ function deviceList() {
       return {
         mac,
         name: reg.name || `Unassigned ${mac.slice(-6)}`,
-        group: reg.group || null,
+        groups: reg.groups || [],
         ip: l.ip || reg.ip || null,
         model: l.model || null,
         online: live.has(mac),
@@ -263,7 +284,7 @@ const server = http.createServer(async (req, res) => {
     if (!authorized(req)) return json(res, 401, { error: 'unauthorized' });
 
     const parts = url.pathname.split('/').filter(Boolean).map((p) => decodeURIComponent(p));
-    const [, resource, id, action] = parts; // ['api', 'devices'|'groups'|..., id, action]
+    const [, resource, id, action, sub] = parts; // ['api', 'devices'|'groups'|..., id, action, sub]
     const body = req.method === 'POST' ? await readBody(req) : {};
 
     if (req.method === 'GET' && url.pathname === '/api/devices') {
@@ -292,21 +313,57 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, results);
       }
 
+      if (action === 'groups' && sub) {
+        if ((req.method === 'POST' || req.method === 'DELETE')) {
+          if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
+          if (!groupsList.includes(sub)) throw new HttpError(404, 'unknown group');
+          if (!registry[mac]) registry[mac] = { name: null, groups: [], ip: (live.get(mac) || {}).ip || null };
+          const groups = new Set(registry[mac].groups || []);
+          if (req.method === 'POST') groups.add(sub);
+          else groups.delete(sub);
+          registry[mac].groups = [...groups];
+          saveRegistry();
+          return json(res, 200, deviceList().find((d) => d.mac === mac));
+        }
+      }
+
       if (req.method === 'POST' && !action) {
-        // Assign a name/group to a device (registers it if it was unassigned).
-        const current = registry[mac] || { name: null, group: null, ip: (live.get(mac) || {}).ip || null };
+        // Rename a device (registers it if it was unassigned).
+        const current = registry[mac] || { name: null, groups: [], ip: (live.get(mac) || {}).ip || null };
         registry[mac] = {
           ...current,
           name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 40) : current.name,
-          group: typeof body.group === 'string' && body.group.trim() ? body.group.trim().slice(0, 40) : current.group,
         };
         saveRegistry();
         return json(res, 200, deviceList().find((d) => d.mac === mac));
       }
     }
 
+    if (resource === 'groups' && !id) {
+      if (req.method === 'GET') return json(res, 200, [ALL_GROUP, ...groupsList]);
+      if (req.method === 'POST') {
+        const name = validGroupName(body.name);
+        if (!name) throw new HttpError(400, 'invalid group name');
+        if (groupsList.includes(name)) throw new HttpError(409, 'group already exists');
+        groupsList.push(name);
+        saveRegistry();
+        return json(res, 200, [ALL_GROUP, ...groupsList]);
+      }
+    }
+
+    if (resource === 'groups' && id && !action && req.method === 'DELETE') {
+      if (id === ALL_GROUP) throw new HttpError(400, `"${ALL_GROUP}" can't be deleted`);
+      if (!groupsList.includes(id)) throw new HttpError(404, 'unknown group');
+      groupsList = groupsList.filter((g) => g !== id);
+      for (const mac of Object.keys(registry)) {
+        if (registry[mac].groups) registry[mac].groups = registry[mac].groups.filter((g) => g !== id);
+      }
+      saveRegistry();
+      return json(res, 200, [ALL_GROUP, ...groupsList]);
+    }
+
     if (resource === 'groups' && id && req.method === 'POST') {
-      const macs = Object.keys(registry).filter((mac) => id === 'all' || registry[mac].group === id);
+      const macs = Object.keys(registry).filter((mac) => id === ALL_GROUP || (registry[mac].groups || []).includes(id));
       if (macs.length === 0) throw new HttpError(404, 'no devices in that group');
       let buf;
       if (action === 'power') buf = powerFrame(Boolean(body.on));
@@ -334,7 +391,7 @@ function lanAddress() {
   return 'localhost';
 }
 
-registry = loadRegistry();
+({ devices: registry, groups: groupsList } = loadRegistry());
 server.listen(PORT, HOST, () => {
   console.log(`LED server listening on http://${HOST}:${PORT}`);
   if (TOKEN) {
