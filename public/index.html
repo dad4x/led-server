@@ -15,9 +15,12 @@
   button.on { background: #2e7d32; }
   button.off { background: #555; }
   button.ghost { background: none; color: #888; padding: 4px 8px; font-size: .85rem; }
-  button.danger { background: none; color: #e57373; padding: 0 10px; font-size: 1.6rem; line-height: 1; }
+  button.icon { background: none; padding: 0 10px; font-size: 1.6rem; line-height: 1; }
+  button.danger { color: #e57373; }
   .section-head { display: flex; align-items: center; justify-content: space-between; margin: 20px 0 8px; }
   .section-head h2 { margin: 0; }
+  /* lines the + up with the − inside the group cards below, which sit 12px in from the card edge */
+  #addGroupBtn { margin-right: 12px; }
   /* visibility (not display) so admin-only controls keep their layout space when hidden,
      and the on/off/color controls never shift position when toggling admin mode */
   .invisible { visibility: hidden; }
@@ -42,12 +45,12 @@
 <body>
 <div class="topbar row">
   <h1 id="pageTitle" style="flex:1">LED controllers</h1>
-  <button class="ghost rename invisible" id="titleRename">rename</button>
+  <button class="icon rename invisible" id="titleRename">✎</button>
 </div>
 
 <div class="section-head">
   <h2>Groups</h2>
-  <button class="ghost" id="addGroupBtn" hidden>+</button>
+  <button class="icon" id="addGroupBtn" hidden>+</button>
 </div>
 <div id="groups"></div>
 
@@ -145,7 +148,7 @@ function renderGroups() {
         '<strong style="flex:1"></strong>' +
         '<button class="on">On</button><button class="off">Off</button>' +
         '<input type="color" value="#ffffff">' +
-        '<button class="danger invisible">−</button>' +
+        '<button class="danger icon invisible">−</button>' +
       '</div>';
     card.querySelector('strong').textContent = g === 'all' ? 'All' : g;
     const [onB, offB, colour, delB] = card.querySelectorAll('button, input');
@@ -201,7 +204,7 @@ function renderDevices() {
         '<strong style="flex:1"></strong>' +
         '<button class="on">On</button><button class="off">Off</button>' +
         '<input type="color" value="#ffffff">' +
-        '<button class="ghost rename invisible">rename</button>' +
+        '<button class="icon rename invisible">✎</button>' +
       '</div>' +
       '<div class="muted"></div>' +
       '<div class="row memberships" style="margin-top:8px" hidden></div>';
