@@ -5,24 +5,34 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LEDs</title>
 <style>
+  /* border-box so a control's padding doesn't push it past its fixed grid-column width */
+  * { box-sizing: border-box; }
   body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
   h1 { font-size: 1.3rem; margin: 0; }
   h2 { font-size: 1rem; color: #aaa; margin: 20px 0 8px; }
   .topbar { display: flex; align-items: center; margin-bottom: 12px; }
   .card { background: #1d1d1d; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  /* Fixed-width columns for the main control line on every group and device row, so
+     On/Off/program/color land at identical x-positions no matter how long the name is or
+     what glyph the trailing icon shows. Flexbox fought us here: a flex item's default
+     min-width:auto lets its content override an explicit `width`, so a wider glyph (↻) or
+     longer name quietly shifted everything after it. Grid's fixed tracks don't have that
+     problem - min-width:0 on the cells is enough to stop content from expanding them. */
+  .control-row { display: grid; grid-template-columns: minmax(0, 1fr) 46px 46px 85px 50px 26px; gap: 6px; align-items: center; }
+  .control-row > * { min-width: 0; width: 100%; }
+  /* wins over the global input[type=color]{width:56px} by specificity, so the swatch
+     actually shrinks to this column's width instead of overflowing it */
+  .control-row input[type=color] { width: 100%; }
+  .control-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* the base button padding (14px each side) leaves too little room for "Off" in a 48px
+     column once border-box is accounted for */
+  .control-row button.on, .control-row button.off { padding-left: 6px; padding-right: 6px; }
   button { padding: 10px 14px; border: 0; border-radius: 8px; background: #333; color: #eee; font-size: 1rem; }
   button.on { background: #2e7d32; }
   button.off { background: #555; }
   button.ghost { background: none; color: #888; padding: 4px 8px; font-size: .85rem; }
-  /* Fixed width (not just padding) so icon buttons occupy identical space regardless of
-     glyph - −/+/✎/↻ all have different natural widths in the font (widest, ✎/↻, measures
-     ~21.5px at this font-size), and padding alone lets that leak through, misaligning the
-     on/off/color columns between rows. min-width has to be pinned too: flex items default
-     to min-width:auto, which lets a wider glyph force the button bigger than `width` says,
-     ignoring it entirely. 28px clears the widest glyph with a little room to spare, without
-     wasting width the row can't spare on a narrow phone screen. */
-  button.icon { background: none; padding: 0; width: 28px; min-width: 28px; font-size: 1.6rem; line-height: 1; text-align: center; }
+  button.icon { background: none; padding: 0; font-size: 1.6rem; line-height: 1; text-align: center; }
   button.danger { color: #e57373; }
   .section-head { display: flex; align-items: center; justify-content: space-between; margin: 20px 0 8px; }
   .section-head h2 { margin: 0; }
@@ -353,8 +363,8 @@ function renderGroups() {
     const card = document.createElement('div');
     card.className = 'card';
     card.innerHTML =
-      '<div class="row">' +
-        '<strong style="flex:1"></strong>' +
+      '<div class="control-row">' +
+        '<strong></strong>' +
         '<button class="on">On</button><button class="off">Off</button>' +
         '<select class="program"></select>' +
         '<input type="color" value="#ffffff">' +
@@ -424,8 +434,8 @@ function renderDevices() {
     const card = document.createElement('div');
     card.className = 'card' + (d.online ? '' : ' offline');
     card.innerHTML =
-      '<div class="row">' +
-        '<strong style="flex:1"></strong>' +
+      '<div class="control-row">' +
+        '<strong></strong>' +
         '<button class="on">On</button><button class="off">Off</button>' +
         '<select class="program"></select>' +
         '<input type="color" value="#ffffff">' +
