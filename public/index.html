@@ -233,11 +233,14 @@ function hexFromHue(hue) {
 
 let fades = []; // full preset objects: {id, name, startHue, speedSec, brightness, reverse}
 
-// Groups have no server-side "current color" (they're write-only triggers), so the only
-// way to keep a group's swatch showing what you last picked - instead of snapping back to
-// the hardcoded default on every re-render, e.g. right after the action it just triggered
-// succeeds - is to remember it here, client-side, for this browser session.
+// A group's displayed program/color is its own remembered intent, not something derived
+// by sampling or requiring agreement from its current members - a device can belong to
+// several groups, and the last group (or 'all') to act on it wins, so members can easily
+// disagree with a group's own setting without that being wrong or worth reconciling here.
+// Remembered client-side, per browser session, since groups have no server-side "current
+// value" of their own.
 const lastGroupColor = new Map(); // group name -> hex string
+const lastGroupProgram = new Map(); // group name -> program id ('color' or a fade preset id)
 
 async function updateFade(id, patch) {
   try {
@@ -375,17 +378,12 @@ function renderGroups() {
     card.querySelector('.muted').textContent =
       members.length === 0 ? 'no devices' : onlineCount === 0 ? 'offline' : onlineCount === members.length ? 'online' : 'partial';
     const [onB, offB, colour, delB] = card.querySelectorAll('button, input');
-    // Unlike color, a group's program has a real answer worth showing: if every member
-    // is actually running the same program, display it; otherwise fall back to 'color'
-    // since there's no single truth to show for a mixed group.
-    const memberPrograms = members.map((d) => d.program);
-    const uniformProgram = memberPrograms.length && memberPrograms.every((p) => p === memberPrograms[0]) ? memberPrograms[0] : 'color';
-    // A static group color picker is write-only (there's no single "current color" for a
-    // group, so picking one just applies it to every member). But when the group's running
-    // a fade, show it actually fading - sample a member's live color rather than sitting
-    // on a stale write-only value.
-    if (uniformProgram !== 'color') {
-      const sample = members.find((d) => d.color);
+    const groupProgram = lastGroupProgram.get(g) || 'color';
+    if (groupProgram !== 'color') {
+      // Show it actually fading: sample whichever current member happens to be running
+      // this exact program right now (no requirement that all of them are - they may well
+      // not be, having been last touched by a different group or 'all').
+      const sample = members.find((d) => d.program === groupProgram && d.color);
       if (sample) colour.value = rgbToHex(sample.color);
     } else if (lastGroupColor.has(g)) {
       colour.value = lastGroupColor.get(g);
@@ -398,17 +396,36 @@ function renderGroups() {
       act('/api/groups/' + encodeURIComponent(g) + '/color', { r, g: b2, b: b3 });
     };
     const programSelect = card.querySelector('select.program');
-    addProgramOptions(programSelect, uniformProgram);
-    programSelect.onchange = () => act('/api/groups/' + encodeURIComponent(g) + '/program', { program: programSelect.value });
+    addProgramOptions(programSelect, groupProgram);
+    programSelect.onchange = () => {
+      lastGroupProgram.set(g, programSelect.value);
+      act('/api/groups/' + encodeURIComponent(g) + '/program', { program: programSelect.value });
+    };
+    // Force every current member back onto this group's own remembered setting - useful
+    // since a device can be in several groups, and whichever acted on it last wins, so
+    // members can drift away from what a group last told them without that being an error.
+    const reapplyGroup = async () => {
+      try {
+        if (groupProgram !== 'color') {
+          await api('POST', '/api/groups/' + encodeURIComponent(g) + '/program', { program: groupProgram });
+          await api('POST', '/api/groups/' + encodeURIComponent(g) + '/sync', {});
+        } else if (lastGroupColor.has(g)) {
+          const [r, b2, b3] = hexToRgb(lastGroupColor.get(g));
+          await act('/api/groups/' + encodeURIComponent(g) + '/color', { r, g: b2, b: b3 });
+        }
+        await loadDevices();
+      } catch (e) { alert(e.message); }
+    };
     if (g === 'all') {
-      // 'all' can never be deleted, so this slot - otherwise an admin-only delete -
-      // instead holds an always-visible sync button: jump every currently-fading
-      // device back to its own preset's configured start point.
+      // 'all' can never be deleted, so this slot always holds the reapply/sync button.
       delB.textContent = '↻';
       delB.classList.remove('danger', 'invisible');
-      delB.onclick = () => act('/api/groups/all/sync', {});
-    } else {
-      delB.classList.toggle('invisible', !adminMode);
+      delB.onclick = reapplyGroup;
+    } else if (adminMode) {
+      // Admin mode prioritizes delete in this slot.
+      delB.textContent = '−';
+      delB.classList.add('danger');
+      delB.classList.remove('invisible');
       delB.onclick = async () => {
         if (!confirm('Delete group "' + g + '"? Devices keep their other groups.')) return;
         try {
@@ -417,6 +434,10 @@ function renderGroups() {
           await loadDevices();
         } catch (e) { alert(e.message); }
       };
+    } else {
+      delB.textContent = '↻';
+      delB.classList.remove('danger', 'invisible');
+      delB.onclick = reapplyGroup;
     }
     el.appendChild(card);
   }

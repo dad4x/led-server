@@ -72,17 +72,23 @@ is disabled while it's running any fade preset, since the fade is what's driving
 Since every device keeps advancing its own phase once started, devices on the same (or
 complementary) presets drift out of their intended relationship over time - whoever was
 switched on first is further along. "All" on/off also re-syncs every currently-fading
-device back to its own preset's start point, and the `all` group card has a dedicated sync
-button (↻, in the slot that would otherwise be its delete button, since `all` can't be
-deleted) for re-aligning without a power cycle.
+device back to its own preset's start point.
 
-Only **devices** show a live color: the server asks the controller for its actual current
-color (falling back to the last color it sent if the query fails or the device is
-offline), and the page polls for updates every few seconds without stomping on a swatch
-you currently have open. **Group color pickers (including `all`) are write-only** - there's
-no single "current color" for a group of devices, so they aren't sampled from anything;
-picking one just applies that color to every member immediately, and you see the result on
-the affected devices' own swatches.
+**A group's displayed program and color are its own remembered intent, not something read
+back from its members.** A device can belong to several groups (and always belongs to
+`all`), so whichever group (or `all`) last acted on it wins - a device can easily be
+running a program a group never told it to run, without that being a bug worth
+reconciling. So a group's dropdown just shows whatever you last picked for *that group*,
+and when that's a fade, the swatch samples a live color from whichever current member
+happens to be running that exact program (not requiring the rest to agree) so it visibly
+animates instead of sitting on a stale value.
+
+Because devices drift away from a group's setting this way, every group card has a reapply
+button (↻, in the slot that's otherwise its delete button) that re-pushes the group's
+remembered program or color onto every current member and, for a fade, re-syncs their
+phase too - use it to pull drifted devices back in line without re-picking the setting.
+Admin mode swaps that slot to the delete button for named groups instead (`all` always
+shows ↻, since it can't be deleted).
 
 ### Adding family phones without typing the token
 
