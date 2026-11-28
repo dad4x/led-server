@@ -30,7 +30,23 @@ const DEFAULT_TITLE = 'LED controllers';
 // program *types* than "color fade" may show up here over time, but for now every
 // non-color program is a fade preset.
 const DEFAULT_PROGRAM = 'color';
-const DEFAULT_FADE_SETTINGS = { startHue: 0, speedSec: 5, brightness: 100, reverse: false };
+const FADE_SPEED_MIN = 10; // seconds per revolution, fastest allowed
+const FADE_SPEED_MAX = 600; // seconds per revolution, slowest allowed
+const DEFAULT_FADE_SETTINGS = { startHue: 0, speedSec: 20, brightness: 100, reverse: false };
+
+function clampFadeSettings(raw) {
+  const speedSec = Number((raw || {}).speedSec);
+  const brightness = Number((raw || {}).brightness);
+  const startHue = Number((raw || {}).startHue);
+  return {
+    startHue: Number.isFinite(startHue) ? ((startHue % 360) + 360) % 360 : DEFAULT_FADE_SETTINGS.startHue,
+    speedSec: Number.isFinite(speedSec)
+      ? Math.min(FADE_SPEED_MAX, Math.max(FADE_SPEED_MIN, speedSec))
+      : DEFAULT_FADE_SETTINGS.speedSec,
+    brightness: Number.isFinite(brightness) ? Math.min(100, Math.max(0, Math.round(brightness))) : DEFAULT_FADE_SETTINGS.brightness,
+    reverse: Boolean((raw || {}).reverse),
+  };
+}
 
 function isValidProgram(id) {
   return id === DEFAULT_PROGRAM || fadePresets.has(id);
@@ -95,14 +111,14 @@ function loadRegistry() {
 
   let fades;
   if (raw.__fades__ && typeof raw.__fades__ === 'object') {
-    fades = new Map(Object.entries(raw.__fades__));
+    // Clamp on load too, not just on write - covers presets saved under a since-narrowed
+    // range (e.g. speedSec below the current FADE_SPEED_MIN) and hand-edited files.
+    fades = new Map(Object.entries(raw.__fades__).map(([fid, p]) => [fid, { name: p.name || 'Fade', ...clampFadeSettings(p) }]));
   } else {
     // Migrate the old single shared colorfade settings (if any) into one preset, kept
     // at the same id so devices already set to it don't need any changes.
     const legacy = (raw.__programs__ || {}).colorfade || {};
-    fades = new Map([
-      ['colorfade', { name: 'Color fade', ...DEFAULT_FADE_SETTINGS, ...legacy }],
-    ]);
+    fades = new Map([['colorfade', { name: 'Color fade', ...clampFadeSettings(legacy) }]]);
   }
 
   const devices = {};
@@ -554,7 +570,9 @@ const server = http.createServer(async (req, res) => {
         }
         if (body.speedSec !== undefined) {
           const s = Number(body.speedSec);
-          if (!Number.isFinite(s) || s < 1 || s > 10) throw new HttpError(400, 'speedSec must be 1-10');
+          if (!Number.isFinite(s) || s < FADE_SPEED_MIN || s > FADE_SPEED_MAX) {
+            throw new HttpError(400, `speedSec must be ${FADE_SPEED_MIN}-${FADE_SPEED_MAX}`);
+          }
           next.speedSec = s;
         }
         if (body.brightness !== undefined) {

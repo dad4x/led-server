@@ -59,8 +59,8 @@ Each preset has:
   saturation/brightness so the wheel position reads clearly regardless of the preset's own
   brightness setting. Only applied when a device is newly switched onto the preset, or on
   sync (below) - it doesn't retroactively move an already-running device.
-- **Speed** - seconds per revolution, 1 (fast) to 10 (slow). Applies live to every device
-  currently on the preset.
+- **Speed** - seconds per revolution, 10 (fast) to 600/10min (slow). Applies live to every
+  device currently on the preset.
 - **Brightness** - applies live, same as Speed.
 - **Reverse** - rotates the hue backwards. Two presets with opposite Reverse settings (and
   different Start points) can be used to make two zones chase in opposite directions.
@@ -76,15 +76,13 @@ device back to its own preset's start point, and the `all` group card has a dedi
 button (↻, in the slot that would otherwise be its delete button, since `all` can't be
 deleted) for re-aligning without a power cycle.
 
-The color swatches (for both devices and the `all`/named groups) try to show what the
-light is actually doing right now: the server asks the controller for its live color
-(falling back to the last color it sent if the query fails or the device is offline), and
-the page polls for updates every few seconds without stomping on a swatch you currently
-have open. A group's swatch only lights up when every member currently agrees on one
-color - unsurprising, but worth flagging: **a device that's a member of more than one
-group, with those groups set to different colors, has one real color and no good way for
-a group swatch to represent "which group's setting is it following right now" - this is a
-known rough edge, not yet resolved.**
+Only **devices** show a live color: the server asks the controller for its actual current
+color (falling back to the last color it sent if the query fails or the device is
+offline), and the page polls for updates every few seconds without stomping on a swatch
+you currently have open. **Group color pickers (including `all`) are write-only** - there's
+no single "current color" for a group of devices, so they aren't sampled from anything;
+picking one just applies that color to every member immediately, and you see the result on
+the affected devices' own swatches.
 
 ### Adding family phones without typing the token
 
@@ -101,8 +99,6 @@ of the visible URL; after that the page just works like a bookmark/home-screen i
   matches the power frame), bytes 6/7/8 are current R/G/B, byte 13 is the checksum. Verified
   by round-tripping distinct colours through it on real hardware.
 - Other controllers: they won't appear until they're powered and on the network. Rescan after adding them.
-- Known rough edge: a device in multiple groups with those groups set to different colors has
-  one real color but no single group "owns" showing it - see Programs above.
 
 ## Run as a service (systemd)
 

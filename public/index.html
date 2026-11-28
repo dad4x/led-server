@@ -120,10 +120,20 @@ function rgbToHex(color) {
   return '#' + [color.r, color.g, color.b].map((n) => n.toString(16).padStart(2, '0')).join('');
 }
 
-// Don't clobber a color picker someone has open - skip refreshing its value (or the
-// whole periodic refresh) while it's the focused element.
+// Don't clobber a color picker someone has open - skip the periodic refresh for a few
+// seconds after any color input gets focus. A plain "is it still focused?" check doesn't
+// work: a native color input stays the focused element even after its popup closes, so
+// that would silently stop the refresh forever after the first time anyone used a picker.
+let lastColorPickerFocusAt = 0;
+document.addEventListener(
+  'focusin',
+  (e) => {
+    if (e.target.matches && e.target.matches('input[type=color]')) lastColorPickerFocusAt = Date.now();
+  },
+  true
+);
 function colorPickerActive() {
-  return document.activeElement && document.activeElement.matches('input[type=color]');
+  return Date.now() - lastColorPickerFocusAt < 3000;
 }
 
 async function act(path, body) {
@@ -131,6 +141,9 @@ async function act(path, body) {
     const results = await api('POST', path, body);
     const failed = Array.isArray(results) ? results.filter((r) => !r.ok) : [];
     if (failed.length) alert('Failed: ' + failed.map((f) => f.mac + ' (' + f.error + ')').join(', '));
+    // Other swatches showing this same device (other groups, its own device row) need to
+    // pick up the change too, not just the control that was just used.
+    await loadDevices();
   } catch (e) {
     alert(e.message);
   }
@@ -232,7 +245,7 @@ function renderFades() {
       '</div>' +
       '<div class="row" style="margin-top:4px">' +
         '<span class="slider-label">Speed</span>' +
-        '<input type="range" min="1" max="10" step="1">' +
+        '<input type="range" min="10" max="600" step="10">' +
         '<span class="slider-value"></span>' +
       '</div>' +
       '<div class="row" style="margin-top:4px">' +
@@ -336,16 +349,9 @@ function renderGroups() {
       '</div>';
     card.querySelector('strong').textContent = g === 'all' ? 'All' : g;
     const [onB, offB, colour, delB] = card.querySelectorAll('button, input');
-    // If every member currently shows the same color, reflect it; otherwise leave the
-    // default - there's no single "current color" for a group that's mixed.
-    const members = devices.filter((d) => (g === 'all' ? true : (d.groups || []).includes(g)));
-    const memberColors = members.map((d) => d.color).filter(Boolean);
-    if (members.length && memberColors.length === members.length) {
-      const [first, ...rest] = memberColors;
-      if (rest.every((c) => c.r === first.r && c.g === first.g && c.b === first.b)) {
-        colour.value = rgbToHex(first);
-      }
-    }
+    // A group's color picker is a write-only trigger, not a readout - there's no single
+    // "current color" for a group of devices, so it isn't sampled from anything. Picking
+    // one here applies it to every member immediately; devices show their real color.
     onB.onclick = () => act('/api/groups/' + encodeURIComponent(g) + '/power', { on: true });
     offB.onclick = () => act('/api/groups/' + encodeURIComponent(g) + '/power', { on: false });
     colour.onchange = () => {
