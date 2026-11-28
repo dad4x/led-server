@@ -70,6 +70,12 @@ let pageTitle = DEFAULT_TITLE;
 // Color-fade presets, keyed by a stable id (not the display name, since that can be
 // renamed) - id -> { name, startHue, speedSec, brightness, reverse }.
 let fadePresets = new Map();
+// What each group was last told to do - its own remembered intent, not read back from any
+// device (a device can be in several groups and the last one to act on it wins, so members
+// can legitimately disagree with this). Shared across every browser/session, unlike a
+// per-device program or color which lives on the device itself.
+// group name -> { color: {r,g,b}|null, program: id|null }
+let groupIntent = new Map();
 // Devices that answered the most recent discovery: MAC -> { ip, model, lastSeen }
 const live = new Map();
 
@@ -121,27 +127,63 @@ function loadRegistry() {
     fades = new Map([['colorfade', { name: 'Color fade', ...clampFadeSettings(legacy) }]]);
   }
 
+  const groupIntentRaw = raw.__groupIntent__ && typeof raw.__groupIntent__ === 'object' ? raw.__groupIntent__ : {};
+  const groupIntent = new Map(
+    Object.entries(groupIntentRaw).map(([name, v]) => [
+      name,
+      { color: v && v.color ? v.color : null, program: v && typeof v.program === 'string' ? v.program : null },
+    ])
+  );
+
   const devices = {};
   for (const [mac, rec] of Object.entries(raw)) {
-    if (mac === '__groups__' || mac === '__title__' || mac === '__programs__' || mac === '__fades__') continue;
+    if (
+      mac === '__groups__' ||
+      mac === '__title__' ||
+      mac === '__programs__' ||
+      mac === '__fades__' ||
+      mac === '__groupIntent__'
+    ) {
+      continue;
+    }
     // Older files stored a single `group` string; fold it into `groups` on load.
     const deviceGroups = Array.isArray(rec.groups) ? rec.groups.slice() : rec.group ? [rec.group] : [];
     for (const g of deviceGroups) if (!groups.includes(g)) groups.push(g);
     const program = rec.program === DEFAULT_PROGRAM || fades.has(rec.program) ? rec.program : DEFAULT_PROGRAM;
     devices[mac] = { name: rec.name || null, groups: deviceGroups, ip: rec.ip || null, program };
   }
-  return { devices, groups, title, fades };
+  return { devices, groups, title, fades, groupIntent };
 }
 
 function saveRegistry() {
   fs.writeFileSync(
     REGISTRY_FILE,
     JSON.stringify(
-      { ...registry, __groups__: groupsList, __title__: pageTitle, __fades__: Object.fromEntries(fadePresets) },
+      {
+        ...registry,
+        __groups__: groupsList,
+        __title__: pageTitle,
+        __fades__: Object.fromEntries(fadePresets),
+        __groupIntent__: Object.fromEntries(groupIntent),
+      },
       null,
       2
     )
   );
+}
+
+function groupIntentFor(name) {
+  return groupIntent.get(name) || { color: null, program: null };
+}
+
+function setGroupIntentColor(name, color) {
+  groupIntent.set(name, { ...groupIntentFor(name), color });
+  saveRegistry();
+}
+
+function setGroupIntentProgram(name, program) {
+  groupIntent.set(name, { ...groupIntentFor(name), program });
+  saveRegistry();
 }
 
 // ---- Discovery -------------------------------------------------------------
@@ -659,37 +701,55 @@ const server = http.createServer(async (req, res) => {
       for (const mac of Object.keys(registry)) {
         if (registry[mac].groups) registry[mac].groups = registry[mac].groups.filter((g) => g !== id);
       }
+      groupIntent.delete(id);
       saveRegistry();
       return json(res, 200, [ALL_GROUP, ...groupsList]);
     }
 
+    if (resource === 'group-intent' && !id && req.method === 'GET') {
+      // Every group's remembered program/color, keyed by name - lets every browser show
+      // the same thing instead of each one only knowing what it personally last picked.
+      const out = {};
+      for (const name of [ALL_GROUP, ...groupsList]) out[name] = groupIntentFor(name);
+      return json(res, 200, out);
+    }
+
     if (resource === 'groups' && id && req.method === 'POST') {
       const macs = Object.keys(registry).filter((mac) => id === ALL_GROUP || (registry[mac].groups || []).includes(id));
-      if (macs.length === 0) throw new HttpError(404, 'no devices in that group');
 
+      // program/color record the group's intent regardless of current membership - it's
+      // the group's own remembered setting, not something that requires a device to exist
+      // right now, and it needs to be visible to every browser, not just the one that set it.
       if (action === 'program') {
         if (!isValidProgram(body.program)) throw new HttpError(400, 'unknown program');
+        setGroupIntentProgram(id, body.program);
         for (const mac of macs) setDeviceProgram(mac, body.program);
         return json(res, 200, macs.map((mac) => ({ mac, ok: true })));
       }
+
+      if (action === 'color') {
+        const color = { r: colorByte(body.r), g: colorByte(body.g), b: colorByte(body.b) };
+        setGroupIntentColor(id, color);
+        const results = await applyToTargets(macs, colorFrame(color.r, color.g, color.b));
+        for (const r of results) if (r.ok) lastSentColor.set(r.mac, color);
+        return json(res, 200, results);
+      }
+
+      if (macs.length === 0) throw new HttpError(404, 'no devices in that group');
 
       if (action === 'sync') {
         for (const mac of macs) resyncFade(mac);
         return json(res, 200, macs.map((mac) => ({ mac, ok: true })));
       }
 
-      let buf;
-      let color = null;
-      if (action === 'power') buf = powerFrame(Boolean(body.on));
-      else if (action === 'color') {
-        color = { r: colorByte(body.r), g: colorByte(body.g), b: colorByte(body.b) };
-        buf = colorFrame(color.r, color.g, color.b);
-      } else throw new HttpError(404, 'unknown group action');
-      const results = await applyToTargets(macs, buf);
-      if (color) for (const r of results) if (r.ok) lastSentColor.set(r.mac, color);
-      // "All" on/off is also a natural moment to re-align every fade to its configured start.
-      if (action === 'power' && id === ALL_GROUP) for (const mac of macs) resyncFade(mac);
-      return json(res, 200, results);
+      if (action === 'power') {
+        const results = await applyToTargets(macs, powerFrame(Boolean(body.on)));
+        // "All" on/off is also a natural moment to re-align every fade to its configured start.
+        if (id === ALL_GROUP) for (const mac of macs) resyncFade(mac);
+        return json(res, 200, results);
+      }
+
+      throw new HttpError(404, 'unknown group action');
     }
 
     return json(res, 404, { error: 'not found' });
@@ -711,7 +771,7 @@ function lanAddress() {
   return 'localhost';
 }
 
-({ devices: registry, groups: groupsList, title: pageTitle, fades: fadePresets } = loadRegistry());
+({ devices: registry, groups: groupsList, title: pageTitle, fades: fadePresets, groupIntent } = loadRegistry());
 for (const [mac, rec] of Object.entries(registry)) {
   if (rec.program && rec.program !== DEFAULT_PROGRAM) startFade(mac);
 }

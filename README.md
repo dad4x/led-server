@@ -33,6 +33,7 @@ The server must be on the same subnet as the controllers, because discovery uses
 - `GET /api/programs` - list available programs for the dropdown: `color` plus every fade preset (`id`, `name`)
 - `POST /api/devices/:mac/program` and `POST /api/groups/:group/program` with `{"program":"<id>"}` - switch what a device (or every device in a group) is running; `<id>` is `color` or a fade preset's id
 - `POST /api/groups/:group/sync` - jump every member currently running a fade back to that fade's configured start point
+- `GET /api/group-intent` - every group's remembered program/color (what it was last told to do, shared across all browsers)
 - `GET /api/fades` - list fade presets (`id, name, startHue, speedSec, brightness, reverse`)
 - `POST /api/fades` with `{"name":"Porch fade"}` - create a new preset (defaults: hue 0, 5s/rev, 100% brightness, not reversed)
 - `POST /api/fades/:id` with any of `{name, startHue, speedSec, brightness, reverse}` - update a preset; `startHue` (0-359) only takes effect for devices newly switched onto it or synced, not devices already fading
@@ -81,7 +82,9 @@ running a program a group never told it to run, without that being a bug worth
 reconciling. So a group's dropdown just shows whatever you last picked for *that group*,
 and when that's a fade, the swatch samples a live color from whichever current member
 happens to be running that exact program (not requiring the rest to agree) so it visibly
-animates instead of sitting on a stale value.
+animates instead of sitting on a stale value. That intent is stored server-side
+(`GET /api/group-intent`, set implicitly by `POST /api/groups/:group/program` and `/color`)
+so every browser shows the same thing - not just whichever one last touched it.
 
 Because devices drift away from a group's setting this way, every group card has a reapply
 button (↻, in the slot that's otherwise its delete button) that re-pushes the group's

@@ -237,10 +237,19 @@ let fades = []; // full preset objects: {id, name, startHue, speedSec, brightnes
 // by sampling or requiring agreement from its current members - a device can belong to
 // several groups, and the last group (or 'all') to act on it wins, so members can easily
 // disagree with a group's own setting without that being wrong or worth reconciling here.
-// Remembered client-side, per browser session, since groups have no server-side "current
-// value" of their own.
+// The server remembers this (GET/implicitly-set via POST /api/group-intent) so every
+// browser shows the same thing, not just whichever one last touched it; these maps are a
+// local cache of that, refreshed by loadGroupIntent() and updated optimistically on pick.
 const lastGroupColor = new Map(); // group name -> hex string
 const lastGroupProgram = new Map(); // group name -> program id ('color' or a fade preset id)
+
+async function loadGroupIntent() {
+  const intent = await api('GET', '/api/group-intent');
+  for (const [name, v] of Object.entries(intent)) {
+    if (v.color) lastGroupColor.set(name, rgbToHex(v.color));
+    if (v.program) lastGroupProgram.set(name, v.program);
+  }
+}
 
 async function updateFade(id, patch) {
   try {
@@ -582,11 +591,15 @@ document.getElementById('rescan').onclick = async () => {
   } catch (e) { alert(e.message); }
 };
 
-// Keep displayed colors matching reality (e.g. a running color-fade, or a change made
-// outside this page) without fighting a picker someone currently has open.
+// Keep displayed colors matching reality (e.g. a running color-fade, a change made outside
+// this page, or a group setting picked on a different device) without fighting a picker
+// someone currently has open.
 setInterval(() => {
   if (colorPickerActive()) return;
-  loadDevices().catch(() => {}); // transient poll failures aren't worth bothering anyone with
+  (async () => {
+    await loadGroupIntent();
+    await loadDevices(); // re-renders devices and groups using the refreshed intent
+  })().catch(() => {}); // transient poll failures aren't worth bothering anyone with
 }, 4000);
 
 (async () => {
@@ -595,6 +608,7 @@ setInterval(() => {
     await loadPrograms();
     await loadFades();
     await loadGroups();
+    await loadGroupIntent();
     await loadDevices();
   } catch (e) { alert(e.message); }
 })();
