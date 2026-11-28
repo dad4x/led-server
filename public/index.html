@@ -15,7 +15,9 @@
   button.on { background: #2e7d32; }
   button.off { background: #555; }
   button.ghost { background: none; color: #888; padding: 4px 8px; font-size: .85rem; }
-  button.danger { background: none; color: #e57373; padding: 2px 8px; font-size: 1rem; }
+  button.danger { background: none; color: #e57373; padding: 0 10px; font-size: 1.6rem; line-height: 1; }
+  .section-head { display: flex; align-items: center; justify-content: space-between; margin: 20px 0 8px; }
+  .section-head h2 { margin: 0; }
   /* visibility (not display) so admin-only controls keep their layout space when hidden,
      and the on/off/color controls never shift position when toggling admin mode */
   .invisible { visibility: hidden; }
@@ -43,12 +45,11 @@
   <button class="ghost rename invisible" id="titleRename">rename</button>
 </div>
 
-<h2>Groups</h2>
-<div id="groups"></div>
-<div id="addGroupRow" class="row" hidden>
-  <input type="text" id="newGroupName" placeholder="New group name" maxlength="40">
-  <button id="addGroup">Add group</button>
+<div class="section-head">
+  <h2>Groups</h2>
+  <button class="ghost" id="addGroupBtn" hidden>+</button>
 </div>
+<div id="groups"></div>
 
 <h2>Devices</h2>
 <div id="devices"></div>
@@ -144,7 +145,7 @@ function renderGroups() {
         '<strong style="flex:1"></strong>' +
         '<button class="on">On</button><button class="off">Off</button>' +
         '<input type="color" value="#ffffff">' +
-        '<button class="danger invisible">×</button>' +
+        '<button class="danger invisible">−</button>' +
       '</div>';
     card.querySelector('strong').textContent = g === 'all' ? 'All' : g;
     const [onB, offB, colour, delB] = card.querySelectorAll('button, input');
@@ -168,16 +169,16 @@ function renderGroups() {
     }
     el.appendChild(card);
   }
-  document.getElementById('addGroupRow').hidden = !adminMode;
+  document.getElementById('addGroupBtn').hidden = !adminMode;
 }
 
-document.getElementById('addGroup').onclick = async () => {
-  const input = document.getElementById('newGroupName');
-  const name = input.value.trim();
-  if (!name) return;
+document.getElementById('addGroupBtn').onclick = async () => {
+  const name = prompt('New group name:');
+  if (name === null) return;
+  const trimmed = name.trim();
+  if (!trimmed) return;
   try {
-    groups = await api('POST', '/api/groups', { name });
-    input.value = '';
+    groups = await api('POST', '/api/groups', { name: trimmed });
     renderGroups();
   } catch (e) { alert(e.message); }
 };
