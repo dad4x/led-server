@@ -25,28 +25,35 @@ const GAP_BETWEEN_COMMANDS_MS = 150;
 const ALL_GROUP = 'all'; // virtual group matching every registered device; not stored, can't be edited
 const DEFAULT_TITLE = 'LED controllers';
 
-// Programs a device can run. 'color' means "static, controlled by the color picker" -
-// more will be added here over time.
-const PROGRAMS = [
-  { id: 'color', name: 'Color' },
-  { id: 'colorfade', name: 'Color fade' },
-];
+// A device runs 'color' (static, controlled by its color picker) or the id of one of
+// the color-fade presets below. Presets are user-defined, named, and listed - more
+// program *types* than "color fade" may show up here over time, but for now every
+// non-color program is a fade preset.
 const DEFAULT_PROGRAM = 'color';
-const DEFAULT_FADE_SETTINGS = { speedSec: 5, brightness: 100 }; // speedSec: seconds per revolution, 1 (fast) - 10 (slow)
+const DEFAULT_FADE_SETTINGS = { startHue: 0, speedSec: 5, brightness: 100, reverse: false };
 
 function isValidProgram(id) {
-  return PROGRAMS.some((p) => p.id === id);
+  return id === DEFAULT_PROGRAM || fadePresets.has(id);
+}
+
+function programList() {
+  return [{ id: DEFAULT_PROGRAM, name: 'Color' }, ...[...fadePresets].map(([id, p]) => ({ id, name: p.name }))];
+}
+
+function listFades() {
+  return [...fadePresets].map(([id, p]) => ({ id, ...p }));
 }
 
 // Registry (saved to devices.json): { "<MAC>": { name, groups, ip, program }, "__groups__": [...],
-// "__title__": "...", "__programs__": { colorfade: { speedSec, brightness } } }
+// "__title__": "...", "__fades__": { <id>: { name, startHue, speedSec, brightness, reverse } } }
 let registry = {};
 // Defined group names (devices can belong to any number of these).
 let groupsList = [];
 // Page title, shared across everyone viewing the page.
 let pageTitle = DEFAULT_TITLE;
-// Shared settings for each program, keyed by program id (only 'colorfade' has settings so far).
-let programSettings = { colorfade: { ...DEFAULT_FADE_SETTINGS } };
+// Color-fade presets, keyed by a stable id (not the display name, since that can be
+// renamed) - id -> { name, startHue, speedSec, brightness, reverse }.
+let fadePresets = new Map();
 // Devices that answered the most recent discovery: MAC -> { ip, model, lastSeen }
 const live = new Map();
 
@@ -55,10 +62,25 @@ function normalizeMac(s) {
   return hex.length === 12 ? hex : null;
 }
 
+function trimmedName(name, maxLen = 40) {
+  const t = typeof name === 'string' ? name.trim().slice(0, maxLen) : '';
+  return t || null;
+}
+
 function validGroupName(name) {
-  const trimmed = typeof name === 'string' ? name.trim().slice(0, 40) : '';
-  if (!trimmed || trimmed.toLowerCase() === ALL_GROUP) return null;
-  return trimmed;
+  const t = trimmedName(name);
+  if (!t || t.toLowerCase() === ALL_GROUP) return null;
+  return t;
+}
+
+function validFadeName(name) {
+  const t = trimmedName(name);
+  if (!t || t.toLowerCase() === DEFAULT_PROGRAM) return null;
+  return t;
+}
+
+function newFadeId() {
+  return 'f' + Math.random().toString(36).slice(2, 10);
 }
 
 function loadRegistry() {
@@ -70,24 +92,36 @@ function loadRegistry() {
   }
   const groups = Array.isArray(raw.__groups__) ? raw.__groups__.slice() : [];
   const title = typeof raw.__title__ === 'string' && raw.__title__.trim() ? raw.__title__.trim() : DEFAULT_TITLE;
-  const programs = { colorfade: { ...DEFAULT_FADE_SETTINGS, ...(raw.__programs__ || {}).colorfade } };
+
+  let fades;
+  if (raw.__fades__ && typeof raw.__fades__ === 'object') {
+    fades = new Map(Object.entries(raw.__fades__));
+  } else {
+    // Migrate the old single shared colorfade settings (if any) into one preset, kept
+    // at the same id so devices already set to it don't need any changes.
+    const legacy = (raw.__programs__ || {}).colorfade || {};
+    fades = new Map([
+      ['colorfade', { name: 'Color fade', ...DEFAULT_FADE_SETTINGS, ...legacy }],
+    ]);
+  }
+
   const devices = {};
   for (const [mac, rec] of Object.entries(raw)) {
-    if (mac === '__groups__' || mac === '__title__' || mac === '__programs__') continue;
+    if (mac === '__groups__' || mac === '__title__' || mac === '__programs__' || mac === '__fades__') continue;
     // Older files stored a single `group` string; fold it into `groups` on load.
     const deviceGroups = Array.isArray(rec.groups) ? rec.groups.slice() : rec.group ? [rec.group] : [];
     for (const g of deviceGroups) if (!groups.includes(g)) groups.push(g);
-    const program = isValidProgram(rec.program) ? rec.program : DEFAULT_PROGRAM;
+    const program = rec.program === DEFAULT_PROGRAM || fades.has(rec.program) ? rec.program : DEFAULT_PROGRAM;
     devices[mac] = { name: rec.name || null, groups: deviceGroups, ip: rec.ip || null, program };
   }
-  return { devices, groups, title, programs };
+  return { devices, groups, title, fades };
 }
 
 function saveRegistry() {
   fs.writeFileSync(
     REGISTRY_FILE,
     JSON.stringify(
-      { ...registry, __groups__: groupsList, __title__: pageTitle, __programs__: programSettings },
+      { ...registry, __groups__: groupsList, __title__: pageTitle, __fades__: Object.fromEntries(fadePresets) },
       null,
       2
     )
@@ -284,8 +318,8 @@ async function applyToTargets(macs, buf) {
 }
 
 // ---- Programs ----------------------------------------------------------------
-// 'color' is just "do nothing, the picker controls it". 'colorfade' runs a loop here
-// that walks the hue wheel and pushes a color frame to the device on a timer.
+// 'color' is just "do nothing, the picker controls it". Each fade preset runs a loop
+// here that walks the hue wheel and pushes a color frame to the device on a timer.
 
 function hsvToRgb(h, s, v) {
   const c = v * s;
@@ -297,19 +331,30 @@ function hsvToRgb(h, s, v) {
 }
 
 const FADE_TICK_MS = 200;
-// mac -> { timer, hue, busy }: one hue-cycling loop per device running 'colorfade'.
+// mac -> { timer, hue, busy }: one hue-cycling loop per device running a fade preset.
+// The preset id itself lives in registry[mac].program; settings are re-read from
+// fadePresets every tick, so live edits to speed/brightness/reverse take effect
+// immediately - only startHue is "sticky" (applied at loop start and on sync).
 const fadeLoops = new Map();
 
 function startFade(mac) {
   if (fadeLoops.has(mac)) return;
-  const state = { hue: 0, busy: false };
+  const program = (registry[mac] || {}).program;
+  const preset = fadePresets.get(program);
+  if (!preset) return; // not actually assigned to a fade preset; nothing to run
+  const state = { hue: preset.startHue, busy: false };
   state.timer = setInterval(() => {
     // If the previous frame is still in flight, drop this tick rather than piling up
     // sends faster than the device can take them.
     if (state.busy) return;
-    const { speedSec, brightness } = programSettings.colorfade;
-    state.hue = (state.hue + (360 * FADE_TICK_MS) / 1000 / speedSec) % 360;
-    const [r, g, b] = hsvToRgb(state.hue, 1, brightness / 100);
+    const p = fadePresets.get(program);
+    if (!p) {
+      stopFade(mac); // preset was deleted out from under this loop
+      return;
+    }
+    const step = ((360 * FADE_TICK_MS) / 1000 / p.speedSec) * (p.reverse ? -1 : 1);
+    state.hue = (state.hue + step + 360) % 360;
+    const [r, g, b] = hsvToRgb(state.hue, 1, p.brightness / 100);
     state.busy = true;
     sendToDevice(mac, colorFrame(r, g, b))
       .then(() => lastSentColor.set(mac, { r, g, b }))
@@ -328,12 +373,21 @@ function stopFade(mac) {
   fadeLoops.delete(mac);
 }
 
+// Jump a device running a fade preset back to that preset's configured start point.
+function resyncFade(mac) {
+  const preset = fadePresets.get((registry[mac] || {}).program);
+  if (!preset) return;
+  const state = fadeLoops.get(mac);
+  if (state) state.hue = preset.startHue;
+  else startFade(mac);
+}
+
 function setDeviceProgram(mac, program) {
   if (!registry[mac]) registry[mac] = { name: null, groups: [], ip: (live.get(mac) || {}).ip || null };
   registry[mac].program = program;
   saveRegistry();
-  if (program === 'colorfade') startFade(mac);
-  else stopFade(mac);
+  stopFade(mac); // always restart cleanly, including when switching between two fade presets
+  if (program !== DEFAULT_PROGRAM) startFade(mac);
 }
 
 // ---- Device list -----------------------------------------------------------
@@ -458,21 +512,60 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (resource === 'programs' && !id && req.method === 'GET') {
-      return json(res, 200, PROGRAMS);
+      return json(res, 200, programList());
     }
 
-    if (resource === 'programs' && id === 'colorfade' && !action) {
-      if (req.method === 'GET') return json(res, 200, programSettings.colorfade);
+    if (resource === 'fades' && !id) {
+      if (req.method === 'GET') return json(res, 200, listFades());
       if (req.method === 'POST') {
-        const speedSec = Number(body.speedSec);
-        const brightness = Number(body.brightness);
-        if (!Number.isFinite(speedSec) || speedSec < 1 || speedSec > 10) throw new HttpError(400, 'speedSec must be 1-10');
-        if (!Number.isInteger(brightness) || brightness < 0 || brightness > 100) {
-          throw new HttpError(400, 'brightness must be 0-100');
-        }
-        programSettings.colorfade = { speedSec, brightness };
+        const name = validFadeName(body.name);
+        if (!name) throw new HttpError(400, 'invalid preset name');
+        const fid = newFadeId();
+        fadePresets.set(fid, { name, ...DEFAULT_FADE_SETTINGS });
         saveRegistry();
-        return json(res, 200, programSettings.colorfade);
+        return json(res, 200, listFades());
+      }
+    }
+
+    if (resource === 'fades' && id && !action) {
+      const preset = fadePresets.get(id);
+      if (!preset) throw new HttpError(404, 'unknown fade preset');
+
+      if (req.method === 'DELETE') {
+        fadePresets.delete(id);
+        for (const mac of Object.keys(registry)) {
+          if (registry[mac].program === id) setDeviceProgram(mac, DEFAULT_PROGRAM);
+        }
+        saveRegistry();
+        return json(res, 200, listFades());
+      }
+
+      if (req.method === 'POST') {
+        const next = { ...preset };
+        if (body.name !== undefined) {
+          const name = validFadeName(body.name);
+          if (!name) throw new HttpError(400, 'invalid preset name');
+          next.name = name;
+        }
+        if (body.startHue !== undefined) {
+          const h = Number(body.startHue);
+          if (!Number.isFinite(h) || h < 0 || h >= 360) throw new HttpError(400, 'startHue must be 0-359');
+          next.startHue = h;
+        }
+        if (body.speedSec !== undefined) {
+          const s = Number(body.speedSec);
+          if (!Number.isFinite(s) || s < 1 || s > 10) throw new HttpError(400, 'speedSec must be 1-10');
+          next.speedSec = s;
+        }
+        if (body.brightness !== undefined) {
+          const b = Number(body.brightness);
+          if (!Number.isInteger(b) || b < 0 || b > 100) throw new HttpError(400, 'brightness must be 0-100');
+          next.brightness = b;
+        }
+        if (body.reverse !== undefined) next.reverse = Boolean(body.reverse);
+        fadePresets.set(id, next);
+        saveRegistry();
+        return json(res, 200, { id, ...next });
       }
     }
 
@@ -562,6 +655,11 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, macs.map((mac) => ({ mac, ok: true })));
       }
 
+      if (action === 'sync') {
+        for (const mac of macs) resyncFade(mac);
+        return json(res, 200, macs.map((mac) => ({ mac, ok: true })));
+      }
+
       let buf;
       let color = null;
       if (action === 'power') buf = powerFrame(Boolean(body.on));
@@ -571,6 +669,8 @@ const server = http.createServer(async (req, res) => {
       } else throw new HttpError(404, 'unknown group action');
       const results = await applyToTargets(macs, buf);
       if (color) for (const r of results) if (r.ok) lastSentColor.set(r.mac, color);
+      // "All" on/off is also a natural moment to re-align every fade to its configured start.
+      if (action === 'power' && id === ALL_GROUP) for (const mac of macs) resyncFade(mac);
       return json(res, 200, results);
     }
 
@@ -593,9 +693,9 @@ function lanAddress() {
   return 'localhost';
 }
 
-({ devices: registry, groups: groupsList, title: pageTitle, programs: programSettings } = loadRegistry());
+({ devices: registry, groups: groupsList, title: pageTitle, fades: fadePresets } = loadRegistry());
 for (const [mac, rec] of Object.entries(registry)) {
-  if (rec.program === 'colorfade') startFade(mac);
+  if (rec.program && rec.program !== DEFAULT_PROGRAM) startFade(mac);
 }
 server.listen(PORT, HOST, () => {
   console.log(`LED server listening on http://${HOST}:${PORT}`);

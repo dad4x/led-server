@@ -30,9 +30,13 @@ The server must be on the same subnet as the controllers, because discovery uses
 - `DELETE /api/groups/:group` - delete a group (removes it from every device's membership); `all` can't be deleted
 - `POST /api/devices/:mac/groups/:group` / `DELETE /api/devices/:mac/groups/:group` - add/remove a device from a group (a device can belong to several groups)
 - `POST /api/groups/:group/power` and `/color` - `all` targets every registered device regardless of membership
-- `GET /api/programs` - list available programs (`color`, `colorfade`, more over time)
-- `POST /api/devices/:mac/program` and `POST /api/groups/:group/program` with `{"program":"colorfade"}` - switch what a device (or every device in a group) is running
-- `GET`/`POST /api/programs/colorfade` with `{"speedSec":5,"brightness":100}` - shared settings for every device currently fading (speedSec 1-10, brightness 0-100)
+- `GET /api/programs` - list available programs for the dropdown: `color` plus every fade preset (`id`, `name`)
+- `POST /api/devices/:mac/program` and `POST /api/groups/:group/program` with `{"program":"<id>"}` - switch what a device (or every device in a group) is running; `<id>` is `color` or a fade preset's id
+- `POST /api/groups/:group/sync` - jump every member currently running a fade back to that fade's configured start point
+- `GET /api/fades` - list fade presets (`id, name, startHue, speedSec, brightness, reverse`)
+- `POST /api/fades` with `{"name":"Porch fade"}` - create a new preset (defaults: hue 0, 5s/rev, 100% brightness, not reversed)
+- `POST /api/fades/:id` with any of `{name, startHue, speedSec, brightness, reverse}` - update a preset; `startHue` (0-359) only takes effect for devices newly switched onto it or synced, not devices already fading
+- `DELETE /api/fades/:id` - delete a preset; any device running it switches back to `color`
 
 Send the token as `Authorization: Bearer <token>` when `LED_TOKEN` is set.
 
@@ -45,11 +49,32 @@ household; don't rely on it if people outside the family have the token.
 
 ### Programs
 
-Each device runs one program: `color` (static, controlled by its color picker) or
-`colorfade` (cycles the hue wheel server-side). The Programs section (above Devices) has
-the shared speed/brightness sliders for `colorfade` - speed is seconds per revolution, 1
-(fast) to 10 (slow); changing it updates every device currently fading, live. A device's
-color picker is disabled while it's fading, since the fade is what's driving the color.
+Each device runs one program: `color` (static, controlled by its color picker) or one of
+the named fade presets in the Programs section (above Devices). Anyone can create presets
+(admin-gated `+`/rename/delete in the UI, same as groups) and tweak an existing preset's
+sliders - those are operational, not structural, so they're open to everyone like on/off/color.
+
+Each preset has:
+- **Start** - a color picker; its hue is where the rotation begins. Shown at full
+  saturation/brightness so the wheel position reads clearly regardless of the preset's own
+  brightness setting. Only applied when a device is newly switched onto the preset, or on
+  sync (below) - it doesn't retroactively move an already-running device.
+- **Speed** - seconds per revolution, 1 (fast) to 10 (slow). Applies live to every device
+  currently on the preset.
+- **Brightness** - applies live, same as Speed.
+- **Reverse** - rotates the hue backwards. Two presets with opposite Reverse settings (and
+  different Start points) can be used to make two zones chase in opposite directions.
+
+Multiple devices/groups can run different presets at once, each independently paced -
+useful for e.g. a porch fade and a walkway fade offset 180° apart. A device's color picker
+is disabled while it's running any fade preset, since the fade is what's driving the color.
+
+Since every device keeps advancing its own phase once started, devices on the same (or
+complementary) presets drift out of their intended relationship over time - whoever was
+switched on first is further along. "All" on/off also re-syncs every currently-fading
+device back to its own preset's start point, and the `all` group card has a dedicated sync
+button (↻, in the slot that would otherwise be its delete button, since `all` can't be
+deleted) for re-aligning without a power cycle.
 
 The color swatches (for both devices and the `all`/named groups) try to show what the
 light is actually doing right now: the server asks the controller for its live color

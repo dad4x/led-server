@@ -58,22 +58,11 @@
 </div>
 <div id="groups"></div>
 
-<h2>Programs</h2>
-<div id="programs">
-  <div class="card">
-    <strong>Color fade</strong>
-    <div class="row" style="margin-top:8px">
-      <span class="slider-label">Speed</span>
-      <input type="range" id="fadeSpeed" min="1" max="10" step="1">
-      <span class="slider-value" id="fadeSpeedValue"></span>
-    </div>
-    <div class="row" style="margin-top:4px">
-      <span class="slider-label">Brightness</span>
-      <input type="range" id="fadeBrightness" min="0" max="100" step="1">
-      <span class="slider-value" id="fadeBrightnessValue"></span>
-    </div>
-  </div>
+<div class="section-head">
+  <h2>Programs</h2>
+  <button class="icon" id="addFadeBtn" hidden>+</button>
 </div>
+<div id="fades"></div>
 
 <h2>Devices</h2>
 <div id="devices"></div>
@@ -101,7 +90,6 @@ let groups = ['all'];
 let devices = [];
 let pageTitle = 'LED controllers';
 let programs = [{ id: 'color', name: 'Color' }];
-let fadeSettings = { speedSec: 5, brightness: 100 };
 
 function headers() {
   const h = { 'Content-Type': 'application/json' };
@@ -169,7 +157,7 @@ async function loadTitle() {
   renderTitle();
 }
 
-// ---- Programs -------------------------------------------------------------
+// ---- Programs (the "Color"/fade dropdown on every device and group row) --------
 
 function addProgramOptions(select, selected) {
   for (const p of programs) {
@@ -181,43 +169,153 @@ function addProgramOptions(select, selected) {
   }
 }
 
-function renderFadeSettings() {
-  document.getElementById('fadeSpeed').value = fadeSettings.speedSec;
-  document.getElementById('fadeSpeedValue').textContent = fadeSettings.speedSec + 's/rev';
-  document.getElementById('fadeBrightness').value = fadeSettings.brightness;
-  document.getElementById('fadeBrightnessValue').textContent = fadeSettings.brightness + '%';
-}
-
-document.getElementById('fadeSpeed').oninput = (e) => {
-  document.getElementById('fadeSpeedValue').textContent = e.target.value + 's/rev';
-};
-document.getElementById('fadeSpeed').onchange = async (e) => {
-  try {
-    fadeSettings = await api('POST', '/api/programs/colorfade', {
-      speedSec: Number(e.target.value),
-      brightness: fadeSettings.brightness,
-    });
-    renderFadeSettings();
-  } catch (err) { alert(err.message); }
-};
-
-document.getElementById('fadeBrightness').oninput = (e) => {
-  document.getElementById('fadeBrightnessValue').textContent = e.target.value + '%';
-};
-document.getElementById('fadeBrightness').onchange = async (e) => {
-  try {
-    fadeSettings = await api('POST', '/api/programs/colorfade', {
-      speedSec: fadeSettings.speedSec,
-      brightness: Number(e.target.value),
-    });
-    renderFadeSettings();
-  } catch (err) { alert(err.message); }
-};
-
 async function loadPrograms() {
   programs = await api('GET', '/api/programs');
-  fadeSettings = await api('GET', '/api/programs/colorfade');
-  renderFadeSettings();
+}
+
+// ---- Fade presets (the editable cards in the Programs section) ----------------
+
+function hsvToRgbClient(h, s, v) {
+  const c = v * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = v - c;
+  const [r1, g1, b1] =
+    h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return [r1, g1, b1].map((n) => Math.round((n + m) * 255));
+}
+
+function hueFromRgb(r, g, b) {
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  if (max === min) return 0; // gray has no real hue; default to red
+  let h;
+  if (max === r) h = 60 * (((g - b) / (max - min)) % 6);
+  else if (max === g) h = 60 * ((b - r) / (max - min) + 2);
+  else h = 60 * ((r - g) / (max - min) + 4);
+  return Math.round((h + 360) % 360);
+}
+
+// The start swatch always shows full saturation/brightness so the wheel position
+// reads clearly, independent of the preset's own brightness slider.
+function hexFromHue(hue) {
+  const [r, g, b] = hsvToRgbClient(hue, 1, 1);
+  return rgbToHex({ r, g, b });
+}
+
+let fades = []; // full preset objects: {id, name, startHue, speedSec, brightness, reverse}
+
+async function updateFade(id, patch) {
+  try {
+    const updated = await api('POST', '/api/fades/' + encodeURIComponent(id), patch);
+    const idx = fades.findIndex((p) => p.id === id);
+    if (idx !== -1) fades[idx] = updated;
+  } catch (e) {
+    alert(e.message);
+    renderFades(); // revert any optimistic UI back to the last-known-good settings
+  }
+}
+
+function renderFades() {
+  const el = document.getElementById('fades');
+  el.innerHTML = '';
+  for (const p of fades) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML =
+      '<div class="row">' +
+        '<strong style="flex:1"></strong>' +
+        '<button class="icon rename invisible">✎</button>' +
+        '<button class="danger icon invisible">−</button>' +
+      '</div>' +
+      '<div class="row" style="margin-top:8px">' +
+        '<span class="slider-label">Start</span>' +
+        '<input type="color">' +
+      '</div>' +
+      '<div class="row" style="margin-top:4px">' +
+        '<span class="slider-label">Speed</span>' +
+        '<input type="range" min="1" max="10" step="1">' +
+        '<span class="slider-value"></span>' +
+      '</div>' +
+      '<div class="row" style="margin-top:4px">' +
+        '<span class="slider-label">Brightness</span>' +
+        '<input type="range" min="0" max="100" step="1">' +
+        '<span class="slider-value"></span>' +
+      '</div>' +
+      '<div class="row" style="margin-top:4px">' +
+        '<label class="chip"><input type="checkbox"> <span>Reverse</span></label>' +
+      '</div>';
+    card.querySelector('strong').textContent = p.name;
+    const renameBtn = card.querySelector('.rename');
+    const delBtn = card.querySelector('.danger');
+    const startInput = card.querySelector('input[type=color]');
+    const [speedInput, brightInput] = card.querySelectorAll('input[type=range]');
+    const [speedValue, brightValue] = card.querySelectorAll('.slider-value');
+    const reverseBox = card.querySelector('input[type=checkbox]');
+    const reverseChip = card.querySelector('.chip');
+
+    startInput.value = hexFromHue(p.startHue);
+    startInput.onchange = () => {
+      const [r, g, b] = hexToRgb(startInput.value);
+      updateFade(p.id, { startHue: hueFromRgb(r, g, b) });
+    };
+
+    speedInput.value = p.speedSec;
+    speedValue.textContent = p.speedSec + 's/rev';
+    speedInput.oninput = () => { speedValue.textContent = speedInput.value + 's/rev'; };
+    speedInput.onchange = () => updateFade(p.id, { speedSec: Number(speedInput.value) });
+
+    brightInput.value = p.brightness;
+    brightValue.textContent = p.brightness + '%';
+    brightInput.oninput = () => { brightValue.textContent = brightInput.value + '%'; };
+    brightInput.onchange = () => updateFade(p.id, { brightness: Number(brightInput.value) });
+
+    reverseBox.checked = p.reverse;
+    reverseChip.classList.toggle('on', p.reverse);
+    reverseBox.onchange = () => {
+      reverseChip.classList.toggle('on', reverseBox.checked);
+      updateFade(p.id, { reverse: reverseBox.checked });
+    };
+
+    renameBtn.classList.toggle('invisible', !adminMode);
+    renameBtn.onclick = async () => {
+      const name = prompt('Preset name:', p.name);
+      if (name === null) return;
+      await updateFade(p.id, { name });
+      renderFades();
+    };
+
+    delBtn.classList.toggle('invisible', !adminMode);
+    delBtn.onclick = async () => {
+      if (!confirm('Delete fade preset "' + p.name + '"? Devices using it switch to Color.')) return;
+      try {
+        fades = await api('DELETE', '/api/fades/' + encodeURIComponent(p.id));
+        renderFades();
+        programs = await api('GET', '/api/programs');
+        await loadDevices(); // devices that were on this preset are now back on 'color'
+      } catch (e) { alert(e.message); }
+    };
+
+    el.appendChild(card);
+  }
+  document.getElementById('addFadeBtn').hidden = !adminMode;
+}
+
+document.getElementById('addFadeBtn').onclick = async () => {
+  const name = prompt('New fade preset name:');
+  if (name === null) return;
+  const trimmed = name.trim();
+  if (!trimmed) return;
+  try {
+    fades = await api('POST', '/api/fades', { name: trimmed });
+    renderFades();
+    programs = await api('GET', '/api/programs');
+    renderGroups();
+    renderDevices();
+  } catch (e) { alert(e.message); }
+};
+
+async function loadFades() {
+  fades = await api('GET', '/api/fades');
+  renderFades();
 }
 
 // ---- Groups -----------------------------------------------------------
@@ -257,9 +355,15 @@ function renderGroups() {
     const programSelect = card.querySelector('select.program');
     addProgramOptions(programSelect, 'color');
     programSelect.onchange = () => act('/api/groups/' + encodeURIComponent(g) + '/program', { program: programSelect.value });
-    const deletable = g !== 'all';
-    delB.classList.toggle('invisible', !(deletable && adminMode));
-    if (deletable) {
+    if (g === 'all') {
+      // 'all' can never be deleted, so this slot - otherwise an admin-only delete -
+      // instead holds an always-visible sync button: jump every currently-fading
+      // device back to its own preset's configured start point.
+      delB.textContent = '↻';
+      delB.classList.remove('danger', 'invisible');
+      delB.onclick = () => act('/api/groups/all/sync', {});
+    } else {
+      delB.classList.toggle('invisible', !adminMode);
       delB.onclick = async () => {
         if (!confirm('Delete group "' + g + '"? Devices keep their other groups.')) return;
         try {
@@ -391,6 +495,7 @@ adminToggle.onchange = () => {
   adminMode = adminToggle.checked;
   localStorage.setItem('adminMode', adminMode ? '1' : '0');
   renderTitle();
+  renderFades();
   renderGroups();
   renderDevices();
 };
@@ -414,6 +519,7 @@ setInterval(() => {
   try {
     await loadTitle();
     await loadPrograms();
+    await loadFades();
     await loadGroups();
     await loadDevices();
   } catch (e) { alert(e.message); }
