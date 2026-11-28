@@ -23,11 +23,14 @@ const DISCOVERY_EVERY_MS = 5 * 60 * 1000;
 const GAP_BETWEEN_COMMANDS_MS = 150;
 
 const ALL_GROUP = 'all'; // virtual group matching every registered device; not stored, can't be edited
+const DEFAULT_TITLE = 'LED controllers';
 
-// Registry (saved to devices.json): { "<MAC>": { name, groups, ip }, "__groups__": [name, ...] }
+// Registry (saved to devices.json): { "<MAC>": { name, groups, ip }, "__groups__": [...], "__title__": "..." }
 let registry = {};
 // Defined group names (devices can belong to any number of these).
 let groupsList = [];
+// Page title, shared across everyone viewing the page.
+let pageTitle = DEFAULT_TITLE;
 // Devices that answered the most recent discovery: MAC -> { ip, model, lastSeen }
 const live = new Map();
 
@@ -50,19 +53,23 @@ function loadRegistry() {
     raw = {};
   }
   const groups = Array.isArray(raw.__groups__) ? raw.__groups__.slice() : [];
+  const title = typeof raw.__title__ === 'string' && raw.__title__.trim() ? raw.__title__.trim() : DEFAULT_TITLE;
   const devices = {};
   for (const [mac, rec] of Object.entries(raw)) {
-    if (mac === '__groups__') continue;
+    if (mac === '__groups__' || mac === '__title__') continue;
     // Older files stored a single `group` string; fold it into `groups` on load.
     const deviceGroups = Array.isArray(rec.groups) ? rec.groups.slice() : rec.group ? [rec.group] : [];
     for (const g of deviceGroups) if (!groups.includes(g)) groups.push(g);
     devices[mac] = { name: rec.name || null, groups: deviceGroups, ip: rec.ip || null };
   }
-  return { devices, groups };
+  return { devices, groups, title };
 }
 
 function saveRegistry() {
-  fs.writeFileSync(REGISTRY_FILE, JSON.stringify({ ...registry, __groups__: groupsList }, null, 2));
+  fs.writeFileSync(
+    REGISTRY_FILE,
+    JSON.stringify({ ...registry, __groups__: groupsList, __title__: pageTitle }, null, 2)
+  );
 }
 
 // ---- Discovery -------------------------------------------------------------
@@ -291,6 +298,17 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, deviceList());
     }
 
+    if (url.pathname === '/api/title') {
+      if (req.method === 'GET') return json(res, 200, { title: pageTitle });
+      if (req.method === 'POST') {
+        const title = typeof body.title === 'string' ? body.title.trim().slice(0, 60) : '';
+        if (!title) throw new HttpError(400, 'invalid title');
+        pageTitle = title;
+        saveRegistry();
+        return json(res, 200, { title: pageTitle });
+      }
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/discover') {
       await refreshDiscovery();
       return json(res, 200, deviceList());
@@ -391,7 +409,7 @@ function lanAddress() {
   return 'localhost';
 }
 
-({ devices: registry, groups: groupsList } = loadRegistry());
+({ devices: registry, groups: groupsList, title: pageTitle } = loadRegistry());
 server.listen(PORT, HOST, () => {
   console.log(`LED server listening on http://${HOST}:${PORT}`);
   if (TOKEN) {
