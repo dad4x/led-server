@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LEDs</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
+  h1 { font-size: 1.3rem; margin: 0 0 12px; }
+  .card { background: #1d1d1d; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button { padding: 10px 14px; border: 0; border-radius: 8px; background: #333; color: #eee; font-size: 1rem; }
+  button.on { background: #2e7d32; }
+  button.off { background: #555; }
+  input[type=color] { width: 56px; height: 40px; border: 0; background: none; padding: 0; }
+  .muted { color: #888; font-size: .85rem; margin-top: 4px; word-break: break-all; }
+  .offline strong { color: #777; }
+</style>
+</head>
+<body>
+<h1>LED controllers</h1>
+<div class="row" style="margin-bottom:12px">
+  <button class="on" id="allOn">All on</button>
+  <button class="off" id="allOff">All off</button>
+  <button id="rescan">Rescan</button>
+</div>
+<div id="devices"></div>
+<script>
+let token = localStorage.getItem('ledToken') || '';
+
+function headers() {
+  const h = { 'Content-Type': 'application/json' };
+  if (token) h['Authorization'] = 'Bearer ' + token;
+  return h;
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, { method, headers: headers(), body: body ? JSON.stringify(body) : undefined });
+  if (res.status === 401) {
+    const t = prompt('Access token');
+    if (!t) throw new Error('unauthorized');
+    token = t;
+    localStorage.setItem('ledToken', t);
+    return api(method, path, body);
+  }
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.status);
+  return data;
+}
+
+function hexToRgb(h) {
+  return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+}
+
+async function act(path, body) {
+  try {
+    const results = await api('POST', path, body);
+    const failed = Array.isArray(results) ? results.filter((r) => !r.ok) : [];
+    if (failed.length) alert('Failed: ' + failed.map((f) => f.mac + ' (' + f.error + ')').join(', '));
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+function render(devs) {
+  const el = document.getElementById('devices');
+  el.innerHTML = '';
+  for (const d of devs) {
+    const card = document.createElement('div');
+    card.className = 'card' + (d.online ? '' : ' offline');
+    card.innerHTML =
+      '<div class="row"><strong></strong></div>' +
+      '<div class="muted"></div>' +
+      '<div class="row" style="margin-top:8px">' +
+        '<button class="on">On</button><button class="off">Off</button>' +
+        '<input type="color" value="#ffffff">' +
+      '</div>';
+    card.querySelector('strong').textContent = d.name;
+    card.querySelector('.muted').textContent =
+      d.mac + ' · ' + (d.ip || 'no IP') + ' · ' + (d.online ? 'online' : 'offline') + (d.model ? ' · ' + d.model : '');
+    const [onB, offB, colour] = card.querySelectorAll('button, input');
+    onB.onclick = () => act('/api/devices/' + d.mac + '/power', { on: true });
+    offB.onclick = () => act('/api/devices/' + d.mac + '/power', { on: false });
+    colour.onchange = () => {
+      const [r, g, b] = hexToRgb(colour.value);
+      act('/api/devices/' + d.mac + '/color', { r, g, b });
+    };
+    el.appendChild(card);
+  }
+}
+
+async function load() {
+  render(await api('GET', '/api/devices'));
+}
+
+document.getElementById('allOn').onclick = () => act('/api/groups/all/power', { on: true });
+document.getElementById('allOff').onclick = () => act('/api/groups/all/power', { on: false });
+document.getElementById('rescan').onclick = async () => {
+  try { render(await api('POST', '/api/discover')); } catch (e) { alert(e.message); }
+};
+
+load().catch((e) => alert(e.message));
+</script>
+</body>
+</html>
