@@ -15,7 +15,14 @@
   button.on { background: #2e7d32; }
   button.off { background: #555; }
   button.ghost { background: none; color: #888; padding: 4px 8px; font-size: .85rem; }
-  button.icon { background: none; padding: 0 10px; font-size: 1.6rem; line-height: 1; }
+  /* Fixed width (not just padding) so icon buttons occupy identical space regardless of
+     glyph - −/+/✎/↻ all have different natural widths in the font (widest, ✎/↻, measures
+     ~21.5px at this font-size), and padding alone lets that leak through, misaligning the
+     on/off/color columns between rows. min-width has to be pinned too: flex items default
+     to min-width:auto, which lets a wider glyph force the button bigger than `width` says,
+     ignoring it entirely. 28px clears the widest glyph with a little room to spare, without
+     wasting width the row can't spare on a narrow phone screen. */
+  button.icon { background: none; padding: 0; width: 28px; min-width: 28px; font-size: 1.6rem; line-height: 1; text-align: center; }
   button.danger { color: #e57373; }
   .section-head { display: flex; align-items: center; justify-content: space-between; margin: 20px 0 8px; }
   .section-head h2 { margin: 0; }
@@ -68,7 +75,7 @@
 <div id="devices"></div>
 
 <div class="row bottombar">
-  <button id="rescan">Rescan</button>
+  <button id="rescan">Find Controllers</button>
   <label class="switch-wrap">
     Admin
     <span class="switch"><input type="checkbox" id="adminToggle"><span class="slider"></span></span>
@@ -216,6 +223,12 @@ function hexFromHue(hue) {
 
 let fades = []; // full preset objects: {id, name, startHue, speedSec, brightness, reverse}
 
+// Groups have no server-side "current color" (they're write-only triggers), so the only
+// way to keep a group's swatch showing what you last picked - instead of snapping back to
+// the hardcoded default on every re-render, e.g. right after the action it just triggered
+// succeeds - is to remember it here, client-side, for this browser session.
+const lastGroupColor = new Map(); // group name -> hex string
+
 async function updateFade(id, patch) {
   try {
     const updated = await api('POST', '/api/fades/' + encodeURIComponent(id), patch);
@@ -352,9 +365,11 @@ function renderGroups() {
     // A group's color picker is a write-only trigger, not a readout - there's no single
     // "current color" for a group of devices, so it isn't sampled from anything. Picking
     // one here applies it to every member immediately; devices show their real color.
+    if (lastGroupColor.has(g)) colour.value = lastGroupColor.get(g);
     onB.onclick = () => act('/api/groups/' + encodeURIComponent(g) + '/power', { on: true });
     offB.onclick = () => act('/api/groups/' + encodeURIComponent(g) + '/power', { on: false });
     colour.onchange = () => {
+      lastGroupColor.set(g, colour.value);
       const [r, b2, b3] = hexToRgb(colour.value);
       act('/api/groups/' + encodeURIComponent(g) + '/color', { r, g: b2, b: b3 });
     };

@@ -42,7 +42,7 @@ Send the token as `Authorization: Bearer <token>` when `LED_TOKEN` is set.
 
 ### Admin mode
 
-The page has an Admin toggle (bottom of the page, next to Rescan). It's UI-only, backed by
+The page has an Admin toggle (bottom of the page, next to "Find Controllers"). It's UI-only, backed by
 the same shared token everyone has via the invite link below - it just shows/hides the
 rename and group-management controls, it doesn't restrict the API. Good enough for a
 household; don't rely on it if people outside the family have the token.
