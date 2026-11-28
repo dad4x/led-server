@@ -19,7 +19,7 @@
      min-width:auto lets its content override an explicit `width`, so a wider glyph (↻) or
      longer name quietly shifted everything after it. Grid's fixed tracks don't have that
      problem - min-width:0 on the cells is enough to stop content from expanding them. */
-  .control-row { display: grid; grid-template-columns: minmax(0, 1fr) 46px 46px 85px 50px 26px; gap: 6px; align-items: center; }
+  .control-row { display: grid; grid-template-columns: minmax(0, 1fr) 46px 46px 100px 44px 24px; gap: 6px; align-items: center; }
   .control-row > * { min-width: 0; width: 100%; }
   /* wins over the global input[type=color]{width:56px} by specificity, so the swatch
      actually shrinks to this column's width instead of overflowing it */
@@ -41,9 +41,17 @@
   /* visibility (not display) so admin-only controls keep their layout space when hidden,
      and the on/off/color controls never shift position when toggling admin mode */
   .invisible { visibility: hidden; }
-  input[type=color] { width: 56px; height: 40px; border: 0; background: none; padding: 0; }
+  /* -webkit-appearance:none strips iOS's native pill-shaped rendering so this matches the
+     plain rectangle Chrome/desktop already draws, instead of looking like two different
+     controls depending on the device. border-radius is explicit since the swatch no longer
+     inherits a native shape from either platform. */
+  input[type=color] { width: 56px; height: 40px; border: 0; background: none; padding: 0; -webkit-appearance: none; appearance: none; border-radius: 6px; }
+  input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
+  input[type=color]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   input[type=text] { background: #2a2a2a; border: 1px solid #444; color: #eee; border-radius: 8px; padding: 8px 10px; font-size: 1rem; }
-  select.program { background: #2a2a2a; color: #eee; border: 1px solid #444; border-radius: 8px; padding: 8px 10px; font-size: .9rem; }
+  /* A preset name can be arbitrarily long and this column is necessarily fixed-width, so
+     truncate gracefully with an ellipsis rather than a hard mid-word clip. */
+  select.program { background: #2a2a2a; color: #eee; border: 1px solid #444; border-radius: 8px; padding: 8px 10px; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   input[type=range] { flex: 1; min-width: 120px; }
   .slider-label { color: #aaa; font-size: .85rem; width: 80px; }
   .slider-value { color: #888; font-size: .85rem; width: 56px; text-align: right; }
@@ -189,13 +197,25 @@ async function loadTitle() {
 
 // ---- Programs (the "Color"/fade dropdown on every device and group row) --------
 
+function addProgramOption(parent, p, selected) {
+  const opt = document.createElement('option');
+  opt.value = p.id;
+  opt.textContent = p.name;
+  if (p.id === selected) opt.selected = true;
+  parent.appendChild(opt);
+}
+
 function addProgramOptions(select, selected) {
-  for (const p of programs) {
-    const opt = document.createElement('option');
-    opt.value = p.id;
-    opt.textContent = p.name;
-    if (p.id === selected) opt.selected = true;
-    select.appendChild(opt);
+  // 'Color' stands alone; every fade preset sits under its own labeled group so the list
+  // reads clearly once there's more than one or two of them.
+  const color = programs.find((p) => p.id === 'color');
+  if (color) addProgramOption(select, color, selected);
+  const fadesList = programs.filter((p) => p.id !== 'color');
+  if (fadesList.length) {
+    const group = document.createElement('optgroup');
+    group.label = 'Fade';
+    for (const p of fadesList) addProgramOption(group, p, selected);
+    select.appendChild(group);
   }
 }
 
@@ -277,6 +297,7 @@ function renderFades() {
       '<div class="row" style="margin-top:8px">' +
         '<span class="slider-label">Start</span>' +
         '<input type="color">' +
+        '<span class="slider-value"></span>' +
         '<label class="chip"><input type="checkbox"> <span>Reverse</span></label>' +
       '</div>' +
       '<div class="row" style="margin-top:4px">' +
@@ -294,14 +315,17 @@ function renderFades() {
     const delBtn = card.querySelector('.danger');
     const startInput = card.querySelector('input[type=color]');
     const [speedInput, brightInput] = card.querySelectorAll('input[type=range]');
-    const [speedValue, brightValue] = card.querySelectorAll('.slider-value');
+    const [startValue, speedValue, brightValue] = card.querySelectorAll('.slider-value');
     const reverseBox = card.querySelector('input[type=checkbox]');
     const reverseChip = card.querySelector('.chip');
 
     startInput.value = hexFromHue(p.startHue);
+    startValue.textContent = Math.round(p.startHue) + '°';
     startInput.onchange = () => {
       const [r, g, b] = hexToRgb(startInput.value);
-      updateFade(p.id, { startHue: hueFromRgb(r, g, b) });
+      const hue = hueFromRgb(r, g, b);
+      startValue.textContent = hue + '°';
+      updateFade(p.id, { startHue: hue });
     };
 
     speedInput.value = p.speedSec;
@@ -593,14 +617,22 @@ document.getElementById('rescan').onclick = async () => {
 
 // Keep displayed colors matching reality (e.g. a running color-fade, a change made outside
 // this page, or a group setting picked on a different device) without fighting a picker
-// someone currently has open.
-setInterval(() => {
-  if (colorPickerActive()) return;
-  (async () => {
+// someone currently has open. Polls fairly fast so a running fade reads as smoothly
+// animating rather than visibly stepping; skips a tick (rather than piling up requests)
+// if the previous one is still in flight.
+let polling = false;
+setInterval(async () => {
+  if (colorPickerActive() || polling) return;
+  polling = true;
+  try {
     await loadGroupIntent();
     await loadDevices(); // re-renders devices and groups using the refreshed intent
-  })().catch(() => {}); // transient poll failures aren't worth bothering anyone with
-}, 4000);
+  } catch {
+    // transient poll failures aren't worth bothering anyone with
+  } finally {
+    polling = false;
+  }
+}, 1000);
 
 (async () => {
   try {

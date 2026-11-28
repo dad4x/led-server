@@ -56,10 +56,11 @@ the named fade presets in the Programs section (above Devices). Anyone can creat
 sliders - those are operational, not structural, so they're open to everyone like on/off/color.
 
 Each preset has:
-- **Start** - a color picker; its hue is where the rotation begins. Shown at full
-  saturation/brightness so the wheel position reads clearly regardless of the preset's own
-  brightness setting. Only applied when a device is newly switched onto the preset, or on
-  sync (below) - it doesn't retroactively move an already-running device.
+- **Start** - a color picker (with its hue shown as degrees alongside it); the hue is where
+  the rotation begins. Shown at full saturation/brightness so the wheel position reads
+  clearly regardless of the preset's own brightness setting. Only applied when a device is
+  newly switched onto the preset, or on sync (below) - it doesn't retroactively move an
+  already-running device.
 - **Speed** - seconds per revolution, 10 (fast) to 600/10min (slow). Applies live to every
   device currently on the preset.
 - **Brightness** - applies live, same as Speed.
@@ -92,6 +93,11 @@ remembered program or color onto every current member and, for a fade, re-syncs 
 phase too - use it to pull drifted devices back in line without re-picking the setting.
 Admin mode swaps that slot to the delete button for named groups instead (`all` always
 shows ↻, since it can't be deleted).
+
+Every device/group's program dropdown lists `Color` plus every fade preset grouped under a
+"Fade" heading, so they stay visually distinct once there's more than one or two presets.
+The page polls every second (skipped while a color picker is open) so a running fade reads
+as smoothly animating instead of visibly stepping.
 
 ### Adding family phones without typing the token
 
