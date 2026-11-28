@@ -265,6 +265,7 @@ function renderFades() {
       '<div class="row" style="margin-top:8px">' +
         '<span class="slider-label">Start</span>' +
         '<input type="color">' +
+        '<label class="chip"><input type="checkbox"> <span>Reverse</span></label>' +
       '</div>' +
       '<div class="row" style="margin-top:4px">' +
         '<span class="slider-label">Speed</span>' +
@@ -275,9 +276,6 @@ function renderFades() {
         '<span class="slider-label">Brightness</span>' +
         '<input type="range" min="0" max="100" step="1">' +
         '<span class="slider-value"></span>' +
-      '</div>' +
-      '<div class="row" style="margin-top:4px">' +
-        '<label class="chip"><input type="checkbox"> <span>Reverse</span></label>' +
       '</div>';
     card.querySelector('strong').textContent = p.name;
     const renameBtn = card.querySelector('.rename');
@@ -369,8 +367,13 @@ function renderGroups() {
         '<select class="program"></select>' +
         '<input type="color" value="#ffffff">' +
         '<button class="danger icon invisible">−</button>' +
-      '</div>';
+      '</div>' +
+      '<div class="muted"></div>';
     card.querySelector('strong').textContent = g === 'all' ? 'All' : g;
+    const members = devices.filter((d) => (g === 'all' ? true : (d.groups || []).includes(g)));
+    const onlineCount = members.filter((d) => d.online).length;
+    card.querySelector('.muted').textContent =
+      members.length === 0 ? 'no devices' : onlineCount === 0 ? 'offline' : onlineCount === members.length ? 'online' : 'partial';
     const [onB, offB, colour, delB] = card.querySelectorAll('button, input');
     // A group's color picker is a write-only trigger, not a readout - there's no single
     // "current color" for a group of devices, so it isn't sampled from anything. Picking
@@ -444,8 +447,16 @@ function renderDevices() {
       '<div class="muted"></div>' +
       '<div class="row memberships" style="margin-top:8px" hidden></div>';
     card.querySelector('strong').textContent = d.name;
-    card.querySelector('.muted').textContent =
-      d.mac + ' · ' + (d.ip || 'no IP') + ' · ' + (d.online ? 'online' : 'offline') + (d.model ? ' · ' + d.model : '');
+    const muted = card.querySelector('.muted');
+    muted.append(d.mac + ' · ' + (d.ip || 'no IP') + ' · ');
+    if (d.online) {
+      muted.append('online');
+    } else {
+      const b = document.createElement('b');
+      b.textContent = 'offline';
+      muted.append(b);
+    }
+    if (d.model) muted.append(' · ' + d.model);
     const renameBtn = card.querySelector('.rename');
     const onBtn = card.querySelector('button.on');
     const offBtn = card.querySelector('button.off');
