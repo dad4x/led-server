@@ -47,6 +47,28 @@ function saveRegistry() {
 // ---- Discovery -------------------------------------------------------------
 // Broadcast "HF-A11ASSISTHREAD" on UDP 48899; each controller replies "ip,mac,model[,id]".
 
+function ipToInt(ip) {
+  return ip.split('.').reduce((acc, p) => (acc << 8) | Number(p), 0) >>> 0;
+}
+
+function intToIp(n) {
+  return [24, 16, 8, 0].map((s) => (n >>> s) & 0xff).join('.');
+}
+
+// On a host with multiple NICs on the same subnet, the kernel can't always route the
+// limited broadcast (255.255.255.255) correctly, and some controllers only answer their
+// own subnet's directed broadcast anyway. So broadcast to every local subnet directly.
+function subnetBroadcastAddresses() {
+  const addrs = new Set(['255.255.255.255']);
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const a of list || []) {
+      if (a.family !== 'IPv4' || a.internal || !a.netmask) continue;
+      addrs.add(intToIp(ipToInt(a.address) | ~ipToInt(a.netmask)));
+    }
+  }
+  return [...addrs];
+}
+
 function discover(timeoutMs = 2000) {
   return new Promise((resolve) => {
     const found = new Map();
@@ -61,9 +83,11 @@ function discover(timeoutMs = 2000) {
     });
     sock.bind(() => {
       sock.setBroadcast(true);
-      sock.send(DISCOVERY_MESSAGE, DISCOVERY_PORT, '255.255.255.255', (err) => {
-        if (err) console.error('discovery send failed:', err.message);
-      });
+      for (const addr of subnetBroadcastAddresses()) {
+        sock.send(DISCOVERY_MESSAGE, DISCOVERY_PORT, addr, (err) => {
+          if (err) console.error(`discovery send to ${addr} failed:`, err.message);
+        });
+      }
     });
     setTimeout(() => {
       sock.close();
