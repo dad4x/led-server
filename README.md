@@ -34,6 +34,7 @@ The server must be on the same subnet as the controllers, because discovery uses
 - `POST /api/devices/:mac/program` and `POST /api/groups/:group/program` with `{"program":"<id>"}` - switch what a device (or every device in a group) is running; `<id>` is `color` or a fade preset's id
 - `POST /api/groups/:group/sync` - jump every member currently running a fade back to that fade's configured start point
 - `GET /api/group-intent` - every group's remembered program/color (what it was last told to do, shared across all browsers)
+- `POST /api/devices/:mac/rebind` with `{"group":"garage"}` - apply one group's remembered program/color to just this device, and mark it as the group "owning" this device's state
 - `GET /api/fades` - list fade presets (`id, name, startHue, speedSec, brightness, reverse`)
 - `POST /api/fades` with `{"name":"Porch fade"}` - create a new preset (defaults: hue 0, 5s/rev, 100% brightness, not reversed)
 - `POST /api/fades/:id` with any of `{name, startHue, speedSec, brightness, reverse}` - update a preset; `startHue` (0-359) only takes effect for devices newly switched onto it or synced, not devices already fading
@@ -93,6 +94,17 @@ remembered program or color onto every current member and, for a fade, re-syncs 
 phase too - use it to pull drifted devices back in line without re-picking the setting.
 Admin mode swaps that slot to the delete button for named groups instead (`all` always
 shows ↻, since it can't be deleted).
+
+Each device also shows a chip per group it could follow - `All` (no checkbox; membership
+in it isn't optional) plus every named group (checkbox, admin-only, purely structural
+membership). Whichever one last actually pushed its program/color to this device is lit;
+none are lit if the device was last set directly, not through a group. Click a chip's label
+(not its checkbox) to re-bind the device to that group's current setting right now - this
+works regardless of membership, the same way `all` does.
+
+Each preset also shows a live color chip (same column as every device/group's color
+swatch), sampling whichever current device happens to be running it - same idea as a
+group's swatch, just scoped to "running this preset" instead of "member of this group".
 
 Every device/group's program dropdown lists `Color` plus every fade preset grouped under a
 "Fade" heading, so they stay visually distinct once there's more than one or two presets.

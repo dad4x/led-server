@@ -150,7 +150,8 @@ function loadRegistry() {
     const deviceGroups = Array.isArray(rec.groups) ? rec.groups.slice() : rec.group ? [rec.group] : [];
     for (const g of deviceGroups) if (!groups.includes(g)) groups.push(g);
     const program = rec.program === DEFAULT_PROGRAM || fades.has(rec.program) ? rec.program : DEFAULT_PROGRAM;
-    devices[mac] = { name: rec.name || null, groups: deviceGroups, ip: rec.ip || null, program };
+    const lastGroup = typeof rec.lastGroup === 'string' ? rec.lastGroup : null;
+    devices[mac] = { name: rec.name || null, groups: deviceGroups, ip: rec.ip || null, program, lastGroup };
   }
   return { devices, groups, title, fades, groupIntent };
 }
@@ -448,6 +449,15 @@ function setDeviceProgram(mac, program) {
   if (program !== DEFAULT_PROGRAM) startFade(mac);
 }
 
+// Which group (if any) last actually pushed its setting to this device - shown as a lit
+// chip in the device's membership row. A direct device-level action clears it (nothing
+// "owns" this device's current state but the device itself); a group-level action
+// attributes it to that group, including 'all'.
+function setDeviceLastGroup(mac, group) {
+  if (!registry[mac]) registry[mac] = { name: null, groups: [], ip: (live.get(mac) || {}).ip || null };
+  registry[mac].lastGroup = group;
+}
+
 // ---- Device list -----------------------------------------------------------
 
 function deviceList() {
@@ -461,6 +471,7 @@ function deviceList() {
         name: reg.name || `Unassigned ${mac.slice(-6)}`,
         groups: reg.groups || [],
         program: reg.program || DEFAULT_PROGRAM,
+        lastGroup: reg.lastGroup || null,
         color: lastSentColor.get(mac) || null,
         ip: l.ip || reg.ip || null,
         model: l.model || null,
@@ -636,6 +647,8 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST' && action === 'power') {
         if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
         const results = await applyToTargets([mac], powerFrame(Boolean(body.on)));
+        setDeviceLastGroup(mac, null); // a direct device action means no group "owns" this anymore
+        saveRegistry();
         return json(res, 200, results);
       }
 
@@ -646,6 +659,8 @@ const server = http.createServer(async (req, res) => {
         const b = colorByte(body.b);
         const results = await applyToTargets([mac], colorFrame(r, g, b));
         if (results[0].ok) lastSentColor.set(mac, { r, g, b });
+        setDeviceLastGroup(mac, null);
+        saveRegistry();
         return json(res, 200, results);
       }
 
@@ -653,6 +668,27 @@ const server = http.createServer(async (req, res) => {
         if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
         if (!isValidProgram(body.program)) throw new HttpError(400, 'unknown program');
         setDeviceProgram(mac, body.program);
+        setDeviceLastGroup(mac, null);
+        saveRegistry();
+        return json(res, 200, deviceList().find((d) => d.mac === mac));
+      }
+
+      if (req.method === 'POST' && action === 'rebind') {
+        // Apply one specific group's remembered setting to just this device, and mark it
+        // as the one "owning" this device's current state - same recipe as the group's own
+        // reapply button, but targeted at a single device instead of every member.
+        if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
+        const group = body.group === ALL_GROUP || groupsList.includes(body.group) ? body.group : null;
+        if (!group) throw new HttpError(400, 'unknown group');
+        const intent = groupIntentFor(group);
+        if (intent.program && intent.program !== DEFAULT_PROGRAM) {
+          setDeviceProgram(mac, intent.program);
+        } else if (intent.color) {
+          const results = await applyToTargets([mac], colorFrame(intent.color.r, intent.color.g, intent.color.b));
+          if (results[0].ok) lastSentColor.set(mac, intent.color);
+        }
+        setDeviceLastGroup(mac, group);
+        saveRegistry();
         return json(res, 200, deviceList().find((d) => d.mac === mac));
       }
 
@@ -700,6 +736,7 @@ const server = http.createServer(async (req, res) => {
       groupsList = groupsList.filter((g) => g !== id);
       for (const mac of Object.keys(registry)) {
         if (registry[mac].groups) registry[mac].groups = registry[mac].groups.filter((g) => g !== id);
+        if (registry[mac].lastGroup === id) registry[mac].lastGroup = null;
       }
       groupIntent.delete(id);
       saveRegistry();
@@ -723,7 +760,11 @@ const server = http.createServer(async (req, res) => {
       if (action === 'program') {
         if (!isValidProgram(body.program)) throw new HttpError(400, 'unknown program');
         setGroupIntentProgram(id, body.program);
-        for (const mac of macs) setDeviceProgram(mac, body.program);
+        for (const mac of macs) {
+          setDeviceProgram(mac, body.program);
+          setDeviceLastGroup(mac, id);
+        }
+        saveRegistry();
         return json(res, 200, macs.map((mac) => ({ mac, ok: true })));
       }
 
@@ -731,14 +772,24 @@ const server = http.createServer(async (req, res) => {
         const color = { r: colorByte(body.r), g: colorByte(body.g), b: colorByte(body.b) };
         setGroupIntentColor(id, color);
         const results = await applyToTargets(macs, colorFrame(color.r, color.g, color.b));
-        for (const r of results) if (r.ok) lastSentColor.set(r.mac, color);
+        for (const r of results) {
+          if (r.ok) {
+            lastSentColor.set(r.mac, color);
+            setDeviceLastGroup(r.mac, id);
+          }
+        }
+        saveRegistry();
         return json(res, 200, results);
       }
 
       if (macs.length === 0) throw new HttpError(404, 'no devices in that group');
 
       if (action === 'sync') {
-        for (const mac of macs) resyncFade(mac);
+        for (const mac of macs) {
+          resyncFade(mac);
+          setDeviceLastGroup(mac, id);
+        }
+        saveRegistry();
         return json(res, 200, macs.map((mac) => ({ mac, ok: true })));
       }
 

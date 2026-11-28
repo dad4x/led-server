@@ -7,6 +7,11 @@
 <style>
   /* border-box so a control's padding doesn't push it past its fixed grid-column width */
   * { box-sizing: border-box; }
+  /* The browser's default [hidden]{display:none} is an ordinary (non-!important) UA rule,
+     so any author rule setting display on the same element - e.g. .row{display:flex} -
+     silently wins and the element stays visible despite being "hidden". Forcing it here
+     guarantees hidden actually hides, regardless of what other classes an element has. */
+  [hidden] { display: none !important; }
   body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
   h1 { font-size: 1.3rem; margin: 0; }
   h2 { font-size: 1rem; color: #aaa; margin: 20px 0 8px; }
@@ -19,7 +24,12 @@
      min-width:auto lets its content override an explicit `width`, so a wider glyph (↻) or
      longer name quietly shifted everything after it. Grid's fixed tracks don't have that
      problem - min-width:0 on the cells is enough to stop content from expanding them. */
-  .control-row { display: grid; grid-template-columns: minmax(0, 1fr) 46px 46px 100px 44px 24px; gap: 6px; align-items: center; }
+  .control-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px 44px 115px 40px 24px; gap: 6px; align-items: center; }
+  /* A fade preset's header has no on/off/program of its own (those cells are blank
+     spacers), but its name and live-color-chip columns still line up exactly with every
+     group/device row. Delete lives on its own line below instead of a second icon here,
+     so the header keeps the same six columns as every other row. */
+  .color-chip { height: 40px; border-radius: 6px; background: #333; }
   .control-row > * { min-width: 0; width: 100%; }
   /* wins over the global input[type=color]{width:56px} by specificity, so the swatch
      actually shrinks to this column's width instead of overflowing it */
@@ -169,6 +179,7 @@ async function act(path, body) {
     // Other swatches showing this same device (other groups, its own device row) need to
     // pick up the change too, not just the control that was just used.
     await loadDevices();
+    updateFadeColorChips();
   } catch (e) {
     alert(e.message);
   }
@@ -271,6 +282,24 @@ async function loadGroupIntent() {
   }
 }
 
+// A preset can be running on several devices at once, each at its own phase, so there's no
+// single "the" color for it - same as groups, sample whichever current device happens to be
+// running this exact preset. Cheap and non-destructive on purpose: it only touches the chip
+// (not a full renderFades()), so it can run every poll tick without interrupting someone
+// mid-drag on a Speed/Brightness slider.
+function updateFadeColorChips() {
+  document.querySelectorAll('#fades .card').forEach((card) => {
+    const chip = card.querySelector('.color-chip');
+    const sample = devices.find((d) => d.program === card.dataset.fadeId && d.color);
+    if (sample) {
+      chip.style.background = rgbToHex(sample.color);
+      chip.classList.remove('invisible');
+    } else {
+      chip.classList.add('invisible');
+    }
+  });
+}
+
 async function updateFade(id, patch) {
   try {
     const updated = await api('POST', '/api/fades/' + encodeURIComponent(id), patch);
@@ -288,11 +317,16 @@ function renderFades() {
   for (const p of fades) {
     const card = document.createElement('div');
     card.className = 'card';
+    card.dataset.fadeId = p.id;
     card.innerHTML =
-      '<div class="row">' +
-        '<strong style="flex:1"></strong>' +
+      '<div class="control-row">' +
+        '<strong></strong>' +
+        '<span></span><span></span><span></span>' +
+        '<div class="color-chip invisible"></div>' +
         '<button class="icon rename invisible">✎</button>' +
-        '<button class="danger icon invisible">−</button>' +
+      '</div>' +
+      '<div class="row deleteRow" style="margin-top:4px" hidden>' +
+        '<button class="ghost danger">Delete preset</button>' +
       '</div>' +
       '<div class="row" style="margin-top:8px">' +
         '<span class="slider-label">Start</span>' +
@@ -312,6 +346,7 @@ function renderFades() {
       '</div>';
     card.querySelector('strong').textContent = p.name;
     const renameBtn = card.querySelector('.rename');
+    const deleteRow = card.querySelector('.deleteRow');
     const delBtn = card.querySelector('.danger');
     const startInput = card.querySelector('input[type=color]');
     const [speedInput, brightInput] = card.querySelectorAll('input[type=range]');
@@ -353,7 +388,7 @@ function renderFades() {
       renderFades();
     };
 
-    delBtn.classList.toggle('invisible', !adminMode);
+    deleteRow.hidden = !adminMode;
     delBtn.onclick = async () => {
       if (!confirm('Delete fade preset "' + p.name + '"? Devices using it switch to Color.')) return;
       try {
@@ -559,29 +594,44 @@ function renderDevices() {
       } catch (e) { alert(e.message); }
     };
 
+    // 'all' plus every named group. Lit = the one group (if any) that last actually
+    // pushed its program/color to this device - independent of membership, which is why
+    // 'all' shows up here too even though it's not a toggleable membership. Clicking a
+    // chip's label re-binds the device to that group's current setting; the checkbox
+    // (named groups, admin only) is a separate, purely structural membership toggle.
     const membershipRow = card.querySelector('.memberships');
-    const assignable = groups.filter((g) => g !== 'all');
-    if (adminMode && assignable.length) {
-      membershipRow.hidden = false;
-      for (const g of assignable) {
-        const chip = document.createElement('label');
-        const checked = (d.groups || []).includes(g);
-        chip.className = 'chip' + (checked ? ' on' : '');
-        chip.innerHTML = '<input type="checkbox"> <span></span>';
-        chip.querySelector('span').textContent = g;
-        const cb = chip.querySelector('input');
-        cb.checked = checked;
+    membershipRow.hidden = false;
+    for (const g of groups) {
+      const isAll = g === 'all';
+      const chip = document.createElement('span');
+      chip.className = 'chip' + (d.lastGroup === g ? ' on' : '');
+      if (!isAll) {
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = (d.groups || []).includes(g);
+        if (!adminMode) cb.hidden = true;
+        cb.onclick = (e) => e.stopPropagation(); // don't also trigger the chip's rebind click
         cb.onchange = async () => {
           try {
             await api(cb.checked ? 'POST' : 'DELETE', '/api/devices/' + d.mac + '/groups/' + encodeURIComponent(g));
-            chip.classList.toggle('on', cb.checked);
           } catch (e) {
             cb.checked = !cb.checked;
             alert(e.message);
           }
         };
-        membershipRow.appendChild(chip);
+        chip.appendChild(cb);
+        chip.appendChild(document.createTextNode(' '));
       }
+      const label = document.createElement('span');
+      label.textContent = isAll ? 'All' : g;
+      chip.appendChild(label);
+      chip.onclick = async () => {
+        try {
+          await api('POST', '/api/devices/' + d.mac + '/rebind', { group: g });
+          await loadDevices(); // program/color/lastGroup all potentially changed
+        } catch (e) { alert(e.message); }
+      };
+      membershipRow.appendChild(chip);
     }
 
     el.appendChild(card);
@@ -627,6 +677,7 @@ setInterval(async () => {
   try {
     await loadGroupIntent();
     await loadDevices(); // re-renders devices and groups using the refreshed intent
+    updateFadeColorChips();
   } catch {
     // transient poll failures aren't worth bothering anyone with
   } finally {
@@ -642,6 +693,7 @@ setInterval(async () => {
     await loadGroups();
     await loadGroupIntent();
     await loadDevices();
+    updateFadeColorChips();
   } catch (e) { alert(e.message); }
 })();
 </script>
