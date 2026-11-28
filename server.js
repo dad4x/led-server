@@ -25,12 +25,28 @@ const GAP_BETWEEN_COMMANDS_MS = 150;
 const ALL_GROUP = 'all'; // virtual group matching every registered device; not stored, can't be edited
 const DEFAULT_TITLE = 'LED controllers';
 
-// Registry (saved to devices.json): { "<MAC>": { name, groups, ip }, "__groups__": [...], "__title__": "..." }
+// Programs a device can run. 'color' means "static, controlled by the color picker" -
+// more will be added here over time.
+const PROGRAMS = [
+  { id: 'color', name: 'Color' },
+  { id: 'colorfade', name: 'Color fade' },
+];
+const DEFAULT_PROGRAM = 'color';
+const DEFAULT_FADE_SETTINGS = { speedSec: 5, brightness: 100 }; // speedSec: seconds per revolution, 1 (fast) - 10 (slow)
+
+function isValidProgram(id) {
+  return PROGRAMS.some((p) => p.id === id);
+}
+
+// Registry (saved to devices.json): { "<MAC>": { name, groups, ip, program }, "__groups__": [...],
+// "__title__": "...", "__programs__": { colorfade: { speedSec, brightness } } }
 let registry = {};
 // Defined group names (devices can belong to any number of these).
 let groupsList = [];
 // Page title, shared across everyone viewing the page.
 let pageTitle = DEFAULT_TITLE;
+// Shared settings for each program, keyed by program id (only 'colorfade' has settings so far).
+let programSettings = { colorfade: { ...DEFAULT_FADE_SETTINGS } };
 // Devices that answered the most recent discovery: MAC -> { ip, model, lastSeen }
 const live = new Map();
 
@@ -54,21 +70,27 @@ function loadRegistry() {
   }
   const groups = Array.isArray(raw.__groups__) ? raw.__groups__.slice() : [];
   const title = typeof raw.__title__ === 'string' && raw.__title__.trim() ? raw.__title__.trim() : DEFAULT_TITLE;
+  const programs = { colorfade: { ...DEFAULT_FADE_SETTINGS, ...(raw.__programs__ || {}).colorfade } };
   const devices = {};
   for (const [mac, rec] of Object.entries(raw)) {
-    if (mac === '__groups__' || mac === '__title__') continue;
+    if (mac === '__groups__' || mac === '__title__' || mac === '__programs__') continue;
     // Older files stored a single `group` string; fold it into `groups` on load.
     const deviceGroups = Array.isArray(rec.groups) ? rec.groups.slice() : rec.group ? [rec.group] : [];
     for (const g of deviceGroups) if (!groups.includes(g)) groups.push(g);
-    devices[mac] = { name: rec.name || null, groups: deviceGroups, ip: rec.ip || null };
+    const program = isValidProgram(rec.program) ? rec.program : DEFAULT_PROGRAM;
+    devices[mac] = { name: rec.name || null, groups: deviceGroups, ip: rec.ip || null, program };
   }
-  return { devices, groups, title };
+  return { devices, groups, title, programs };
 }
 
 function saveRegistry() {
   fs.writeFileSync(
     REGISTRY_FILE,
-    JSON.stringify({ ...registry, __groups__: groupsList, __title__: pageTitle }, null, 2)
+    JSON.stringify(
+      { ...registry, __groups__: groupsList, __title__: pageTitle, __programs__: programSettings },
+      null,
+      2
+    )
   );
 }
 
@@ -160,10 +182,14 @@ function frame(bytes) {
   return Buffer.from([...bytes, sum]);
 }
 
-// Power on/off: verified against the controller on 192.168.4.93.
+// Power on/off and colour: verified against the controller on 192.168.4.93 (power byte and
+// R/G/B byte order confirmed by round-tripping through the status query below).
 const powerFrame = (on) => frame([0x71, on ? 0x23 : 0x24, 0x0f]);
-// Colour: byte layout is from the protocol notes and is NOT yet verified on hardware.
 const colorFrame = (r, g, b, w = 0) => frame([0x31, r, g, b, w, 0x00, 0xf0, 0x0f]);
+// Status query: the controller replies with a 14-byte status frame. Byte 2 is power
+// (0x23/0x24, matching powerFrame above), bytes 6/7/8 are the current R/G/B, byte 13 is
+// the same sum-mod-256 checksum used everywhere else here. Verified on real hardware.
+const QUERY_FRAME = frame([0x81, 0x8a, 0x8b]);
 
 function sendRaw(ip, buf) {
   return new Promise((resolve, reject) => {
@@ -181,6 +207,52 @@ function sendRaw(ip, buf) {
     });
     sock.once('error', reject);
   });
+}
+
+function queryRaw(ip, timeoutMs = 1500) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      fn(value);
+    };
+    const sock = net.createConnection({ host: ip, port: CONTROL_PORT });
+    sock.setTimeout(timeoutMs);
+    const chunks = [];
+    sock.once('connect', () => sock.write(QUERY_FRAME));
+    sock.on('data', (chunk) => {
+      chunks.push(chunk);
+      if (Buffer.concat(chunks).length >= 14) {
+        sock.destroy();
+        done(resolve, Buffer.concat(chunks));
+      }
+    });
+    sock.once('timeout', () => {
+      sock.destroy();
+      done(reject, new Error(`timeout querying ${ip}`));
+    });
+    sock.once('error', (err) => done(reject, err));
+    sock.once('close', () => done(reject, new Error(`no response from ${ip}`)));
+  });
+}
+
+// Devices we've sent a colour to, used as a fallback when a live query fails (offline,
+// slow, or mid-command) - updated on every manual colour set and every fade tick.
+const lastSentColor = new Map();
+
+async function queryDeviceColor(mac) {
+  const ip = (live.get(mac) || {}).ip || (registry[mac] || {}).ip;
+  if (!ip) return null;
+  try {
+    const buf = await queryRaw(ip);
+    if (buf.length < 9) return null;
+    const color = { r: buf[6], g: buf[7], b: buf[8] };
+    lastSentColor.set(mac, color);
+    return color;
+  } catch {
+    return null;
+  }
 }
 
 async function sendToDevice(mac, buf) {
@@ -211,6 +283,59 @@ async function applyToTargets(macs, buf) {
   }));
 }
 
+// ---- Programs ----------------------------------------------------------------
+// 'color' is just "do nothing, the picker controls it". 'colorfade' runs a loop here
+// that walks the hue wheel and pushes a color frame to the device on a timer.
+
+function hsvToRgb(h, s, v) {
+  const c = v * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = v - c;
+  const [r1, g1, b1] =
+    h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return [r1, g1, b1].map((n) => Math.round((n + m) * 255));
+}
+
+const FADE_TICK_MS = 200;
+// mac -> { timer, hue, busy }: one hue-cycling loop per device running 'colorfade'.
+const fadeLoops = new Map();
+
+function startFade(mac) {
+  if (fadeLoops.has(mac)) return;
+  const state = { hue: 0, busy: false };
+  state.timer = setInterval(() => {
+    // If the previous frame is still in flight, drop this tick rather than piling up
+    // sends faster than the device can take them.
+    if (state.busy) return;
+    const { speedSec, brightness } = programSettings.colorfade;
+    state.hue = (state.hue + (360 * FADE_TICK_MS) / 1000 / speedSec) % 360;
+    const [r, g, b] = hsvToRgb(state.hue, 1, brightness / 100);
+    state.busy = true;
+    sendToDevice(mac, colorFrame(r, g, b))
+      .then(() => lastSentColor.set(mac, { r, g, b }))
+      .catch(() => {})
+      .finally(() => {
+        state.busy = false;
+      });
+  }, FADE_TICK_MS);
+  fadeLoops.set(mac, state);
+}
+
+function stopFade(mac) {
+  const state = fadeLoops.get(mac);
+  if (!state) return;
+  clearInterval(state.timer);
+  fadeLoops.delete(mac);
+}
+
+function setDeviceProgram(mac, program) {
+  if (!registry[mac]) registry[mac] = { name: null, groups: [], ip: (live.get(mac) || {}).ip || null };
+  registry[mac].program = program;
+  saveRegistry();
+  if (program === 'colorfade') startFade(mac);
+  else stopFade(mac);
+}
+
 // ---- Device list -----------------------------------------------------------
 
 function deviceList() {
@@ -223,6 +348,8 @@ function deviceList() {
         mac,
         name: reg.name || `Unassigned ${mac.slice(-6)}`,
         groups: reg.groups || [],
+        program: reg.program || DEFAULT_PROGRAM,
+        color: lastSentColor.get(mac) || null,
         ip: l.ip || reg.ip || null,
         model: l.model || null,
         online: live.has(mac),
@@ -231,6 +358,22 @@ function deviceList() {
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// Same as deviceList(), but asks each online device for its actual current colour
+// instead of relying on what we last sent (catches changes made outside this server,
+// e.g. the stock Magic Home app). Falls back to the last colour we sent if the device
+// doesn't answer in time.
+async function deviceListWithLiveColor() {
+  const list = deviceList();
+  await Promise.all(
+    list.map(async (d) => {
+      if (!d.online) return;
+      const queried = await queryDeviceColor(d.mac);
+      if (queried) d.color = queried;
+    })
+  );
+  return list;
 }
 
 // ---- HTTP ------------------------------------------------------------------
@@ -295,7 +438,7 @@ const server = http.createServer(async (req, res) => {
     const body = req.method === 'POST' ? await readBody(req) : {};
 
     if (req.method === 'GET' && url.pathname === '/api/devices') {
-      return json(res, 200, deviceList());
+      return json(res, 200, await deviceListWithLiveColor());
     }
 
     if (url.pathname === '/api/title') {
@@ -311,7 +454,26 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && url.pathname === '/api/discover') {
       await refreshDiscovery();
-      return json(res, 200, deviceList());
+      return json(res, 200, await deviceListWithLiveColor());
+    }
+
+    if (resource === 'programs' && !id && req.method === 'GET') {
+      return json(res, 200, PROGRAMS);
+    }
+
+    if (resource === 'programs' && id === 'colorfade' && !action) {
+      if (req.method === 'GET') return json(res, 200, programSettings.colorfade);
+      if (req.method === 'POST') {
+        const speedSec = Number(body.speedSec);
+        const brightness = Number(body.brightness);
+        if (!Number.isFinite(speedSec) || speedSec < 1 || speedSec > 10) throw new HttpError(400, 'speedSec must be 1-10');
+        if (!Number.isInteger(brightness) || brightness < 0 || brightness > 100) {
+          throw new HttpError(400, 'brightness must be 0-100');
+        }
+        programSettings.colorfade = { speedSec, brightness };
+        saveRegistry();
+        return json(res, 200, programSettings.colorfade);
+      }
     }
 
     if (resource === 'devices' && id) {
@@ -326,9 +488,19 @@ const server = http.createServer(async (req, res) => {
 
       if (req.method === 'POST' && action === 'color') {
         if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
-        const buf = colorFrame(colorByte(body.r), colorByte(body.g), colorByte(body.b));
-        const results = await applyToTargets([mac], buf);
+        const r = colorByte(body.r);
+        const g = colorByte(body.g);
+        const b = colorByte(body.b);
+        const results = await applyToTargets([mac], colorFrame(r, g, b));
+        if (results[0].ok) lastSentColor.set(mac, { r, g, b });
         return json(res, 200, results);
+      }
+
+      if (req.method === 'POST' && action === 'program') {
+        if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
+        if (!isValidProgram(body.program)) throw new HttpError(400, 'unknown program');
+        setDeviceProgram(mac, body.program);
+        return json(res, 200, deviceList().find((d) => d.mac === mac));
       }
 
       if (action === 'groups' && sub) {
@@ -383,11 +555,23 @@ const server = http.createServer(async (req, res) => {
     if (resource === 'groups' && id && req.method === 'POST') {
       const macs = Object.keys(registry).filter((mac) => id === ALL_GROUP || (registry[mac].groups || []).includes(id));
       if (macs.length === 0) throw new HttpError(404, 'no devices in that group');
+
+      if (action === 'program') {
+        if (!isValidProgram(body.program)) throw new HttpError(400, 'unknown program');
+        for (const mac of macs) setDeviceProgram(mac, body.program);
+        return json(res, 200, macs.map((mac) => ({ mac, ok: true })));
+      }
+
       let buf;
+      let color = null;
       if (action === 'power') buf = powerFrame(Boolean(body.on));
-      else if (action === 'color') buf = colorFrame(colorByte(body.r), colorByte(body.g), colorByte(body.b));
-      else throw new HttpError(404, 'unknown group action');
-      return json(res, 200, await applyToTargets(macs, buf));
+      else if (action === 'color') {
+        color = { r: colorByte(body.r), g: colorByte(body.g), b: colorByte(body.b) };
+        buf = colorFrame(color.r, color.g, color.b);
+      } else throw new HttpError(404, 'unknown group action');
+      const results = await applyToTargets(macs, buf);
+      if (color) for (const r of results) if (r.ok) lastSentColor.set(r.mac, color);
+      return json(res, 200, results);
     }
 
     return json(res, 404, { error: 'not found' });
@@ -409,7 +593,10 @@ function lanAddress() {
   return 'localhost';
 }
 
-({ devices: registry, groups: groupsList, title: pageTitle } = loadRegistry());
+({ devices: registry, groups: groupsList, title: pageTitle, programs: programSettings } = loadRegistry());
+for (const [mac, rec] of Object.entries(registry)) {
+  if (rec.program === 'colorfade') startFade(mac);
+}
 server.listen(PORT, HOST, () => {
   console.log(`LED server listening on http://${HOST}:${PORT}`);
   if (TOKEN) {

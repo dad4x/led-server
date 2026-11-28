@@ -26,6 +26,10 @@
   .invisible { visibility: hidden; }
   input[type=color] { width: 56px; height: 40px; border: 0; background: none; padding: 0; }
   input[type=text] { background: #2a2a2a; border: 1px solid #444; color: #eee; border-radius: 8px; padding: 8px 10px; font-size: 1rem; }
+  select.program { background: #2a2a2a; color: #eee; border: 1px solid #444; border-radius: 8px; padding: 8px 10px; font-size: .9rem; }
+  input[type=range] { flex: 1; min-width: 120px; }
+  .slider-label { color: #aaa; font-size: .85rem; width: 80px; }
+  .slider-value { color: #888; font-size: .85rem; width: 56px; text-align: right; }
   .muted { color: #888; font-size: .85rem; margin-top: 4px; word-break: break-all; }
   .offline strong { color: #777; }
   .chip { display: inline-flex; align-items: center; gap: 4px; background: #2a2a2a; border-radius: 16px; padding: 4px 10px; font-size: .85rem; cursor: pointer; user-select: none; }
@@ -54,6 +58,23 @@
 </div>
 <div id="groups"></div>
 
+<h2>Programs</h2>
+<div id="programs">
+  <div class="card">
+    <strong>Color fade</strong>
+    <div class="row" style="margin-top:8px">
+      <span class="slider-label">Speed</span>
+      <input type="range" id="fadeSpeed" min="1" max="10" step="1">
+      <span class="slider-value" id="fadeSpeedValue"></span>
+    </div>
+    <div class="row" style="margin-top:4px">
+      <span class="slider-label">Brightness</span>
+      <input type="range" id="fadeBrightness" min="0" max="100" step="1">
+      <span class="slider-value" id="fadeBrightnessValue"></span>
+    </div>
+  </div>
+</div>
+
 <h2>Devices</h2>
 <div id="devices"></div>
 
@@ -79,6 +100,8 @@ let adminMode = localStorage.getItem('adminMode') === '1';
 let groups = ['all'];
 let devices = [];
 let pageTitle = 'LED controllers';
+let programs = [{ id: 'color', name: 'Color' }];
+let fadeSettings = { speedSec: 5, brightness: 100 };
 
 function headers() {
   const h = { 'Content-Type': 'application/json' };
@@ -102,6 +125,17 @@ async function api(method, path, body) {
 
 function hexToRgb(h) {
   return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+}
+
+function rgbToHex(color) {
+  if (!color) return null;
+  return '#' + [color.r, color.g, color.b].map((n) => n.toString(16).padStart(2, '0')).join('');
+}
+
+// Don't clobber a color picker someone has open - skip refreshing its value (or the
+// whole periodic refresh) while it's the focused element.
+function colorPickerActive() {
+  return document.activeElement && document.activeElement.matches('input[type=color]');
 }
 
 async function act(path, body) {
@@ -135,6 +169,57 @@ async function loadTitle() {
   renderTitle();
 }
 
+// ---- Programs -------------------------------------------------------------
+
+function addProgramOptions(select, selected) {
+  for (const p of programs) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.name;
+    if (p.id === selected) opt.selected = true;
+    select.appendChild(opt);
+  }
+}
+
+function renderFadeSettings() {
+  document.getElementById('fadeSpeed').value = fadeSettings.speedSec;
+  document.getElementById('fadeSpeedValue').textContent = fadeSettings.speedSec + 's/rev';
+  document.getElementById('fadeBrightness').value = fadeSettings.brightness;
+  document.getElementById('fadeBrightnessValue').textContent = fadeSettings.brightness + '%';
+}
+
+document.getElementById('fadeSpeed').oninput = (e) => {
+  document.getElementById('fadeSpeedValue').textContent = e.target.value + 's/rev';
+};
+document.getElementById('fadeSpeed').onchange = async (e) => {
+  try {
+    fadeSettings = await api('POST', '/api/programs/colorfade', {
+      speedSec: Number(e.target.value),
+      brightness: fadeSettings.brightness,
+    });
+    renderFadeSettings();
+  } catch (err) { alert(err.message); }
+};
+
+document.getElementById('fadeBrightness').oninput = (e) => {
+  document.getElementById('fadeBrightnessValue').textContent = e.target.value + '%';
+};
+document.getElementById('fadeBrightness').onchange = async (e) => {
+  try {
+    fadeSettings = await api('POST', '/api/programs/colorfade', {
+      speedSec: fadeSettings.speedSec,
+      brightness: Number(e.target.value),
+    });
+    renderFadeSettings();
+  } catch (err) { alert(err.message); }
+};
+
+async function loadPrograms() {
+  programs = await api('GET', '/api/programs');
+  fadeSettings = await api('GET', '/api/programs/colorfade');
+  renderFadeSettings();
+}
+
 // ---- Groups -----------------------------------------------------------
 
 function renderGroups() {
@@ -147,17 +232,31 @@ function renderGroups() {
       '<div class="row">' +
         '<strong style="flex:1"></strong>' +
         '<button class="on">On</button><button class="off">Off</button>' +
+        '<select class="program"></select>' +
         '<input type="color" value="#ffffff">' +
         '<button class="danger icon invisible">−</button>' +
       '</div>';
     card.querySelector('strong').textContent = g === 'all' ? 'All' : g;
     const [onB, offB, colour, delB] = card.querySelectorAll('button, input');
+    // If every member currently shows the same color, reflect it; otherwise leave the
+    // default - there's no single "current color" for a group that's mixed.
+    const members = devices.filter((d) => (g === 'all' ? true : (d.groups || []).includes(g)));
+    const memberColors = members.map((d) => d.color).filter(Boolean);
+    if (members.length && memberColors.length === members.length) {
+      const [first, ...rest] = memberColors;
+      if (rest.every((c) => c.r === first.r && c.g === first.g && c.b === first.b)) {
+        colour.value = rgbToHex(first);
+      }
+    }
     onB.onclick = () => act('/api/groups/' + encodeURIComponent(g) + '/power', { on: true });
     offB.onclick = () => act('/api/groups/' + encodeURIComponent(g) + '/power', { on: false });
     colour.onchange = () => {
       const [r, b2, b3] = hexToRgb(colour.value);
       act('/api/groups/' + encodeURIComponent(g) + '/color', { r, g: b2, b: b3 });
     };
+    const programSelect = card.querySelector('select.program');
+    addProgramOptions(programSelect, 'color');
+    programSelect.onchange = () => act('/api/groups/' + encodeURIComponent(g) + '/program', { program: programSelect.value });
     const deletable = g !== 'all';
     delB.classList.toggle('invisible', !(deletable && adminMode));
     if (deletable) {
@@ -203,6 +302,7 @@ function renderDevices() {
       '<div class="row">' +
         '<strong style="flex:1"></strong>' +
         '<button class="on">On</button><button class="off">Off</button>' +
+        '<select class="program"></select>' +
         '<input type="color" value="#ffffff">' +
         '<button class="icon rename invisible">✎</button>' +
       '</div>' +
@@ -215,11 +315,27 @@ function renderDevices() {
     const onBtn = card.querySelector('button.on');
     const offBtn = card.querySelector('button.off');
     const colourInput = card.querySelector('input[type=color]');
+    if (d.color) colourInput.value = rgbToHex(d.color);
     onBtn.onclick = () => act('/api/devices/' + d.mac + '/power', { on: true });
     offBtn.onclick = () => act('/api/devices/' + d.mac + '/power', { on: false });
     colourInput.onchange = () => {
       const [r, g, b] = hexToRgb(colourInput.value);
       act('/api/devices/' + d.mac + '/color', { r, g, b });
+    };
+    colourInput.disabled = d.program === 'colorfade';
+
+    const programSelect = card.querySelector('select.program');
+    addProgramOptions(programSelect, d.program || 'color');
+    programSelect.onchange = async () => {
+      const previous = d.program || 'color';
+      try {
+        const updated = await api('POST', '/api/devices/' + d.mac + '/program', { program: programSelect.value });
+        d.program = updated.program;
+        colourInput.disabled = updated.program === 'colorfade';
+      } catch (e) {
+        programSelect.value = previous;
+        alert(e.message);
+      }
     };
 
     renameBtn.classList.toggle('invisible', !adminMode);
@@ -264,6 +380,7 @@ function renderDevices() {
 async function loadDevices() {
   devices = await api('GET', '/api/devices');
   renderDevices();
+  renderGroups(); // group color swatches are derived from device colors
 }
 
 // ---- Admin toggle ---------------------------------------------------------
@@ -282,12 +399,21 @@ document.getElementById('rescan').onclick = async () => {
   try {
     devices = await api('POST', '/api/discover');
     renderDevices();
+    renderGroups();
   } catch (e) { alert(e.message); }
 };
+
+// Keep displayed colors matching reality (e.g. a running color-fade, or a change made
+// outside this page) without fighting a picker someone currently has open.
+setInterval(() => {
+  if (colorPickerActive()) return;
+  loadDevices().catch(() => {}); // transient poll failures aren't worth bothering anyone with
+}, 4000);
 
 (async () => {
   try {
     await loadTitle();
+    await loadPrograms();
     await loadGroups();
     await loadDevices();
   } catch (e) { alert(e.message); }
