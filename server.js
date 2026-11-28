@@ -8,6 +8,7 @@ const net = require('net');
 const dgram = require('dgram');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -300,8 +301,23 @@ const server = http.createServer(async (req, res) => {
 
 // ---- Start -----------------------------------------------------------------
 
+function lanAddress() {
+  for (const addrs of Object.values(os.networkInterfaces())) {
+    for (const a of addrs || []) {
+      if (a.family === 'IPv4' && !a.internal) return a.address;
+    }
+  }
+  return 'localhost';
+}
+
 registry = loadRegistry();
-server.listen(PORT, HOST, () => console.log(`LED server listening on http://${HOST}:${PORT}`));
+server.listen(PORT, HOST, () => {
+  console.log(`LED server listening on http://${HOST}:${PORT}`);
+  if (TOKEN) {
+    // Tap this link once (or scan a QR code made from it) to save the token on a phone.
+    console.log(`Invite link (share with family, opens once then forgets the URL): http://${lanAddress()}:${PORT}/?token=${TOKEN}`);
+  }
+});
 refreshDiscovery().catch((err) => console.error('initial discovery failed:', err.message));
 setInterval(() => {
   refreshDiscovery().catch((err) => console.error('discovery failed:', err.message));

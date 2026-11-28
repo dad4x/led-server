@@ -26,6 +26,14 @@
 </div>
 <div id="devices"></div>
 <script>
+// A link like http://host:8080/?token=... stores the token and cleans the URL,
+// so family can join by tapping a texted link or scanning a QR code of it once.
+const urlToken = new URLSearchParams(location.search).get('token');
+if (urlToken) {
+  localStorage.setItem('ledToken', urlToken);
+  history.replaceState(null, '', location.pathname);
+}
+
 let token = localStorage.getItem('ledToken') || '';
 
 function headers() {

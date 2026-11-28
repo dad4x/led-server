@@ -29,6 +29,13 @@ The server must be on the same subnet as the controllers, because discovery uses
 
 Send the token as `Authorization: Bearer <token>` when `LED_TOKEN` is set.
 
+### Adding family phones without typing the token
+
+On startup the server logs an invite link: `http://<lan-ip>:port/?token=<token>`.
+Text that link, or paste it into any QR-code generator and let them scan it with their
+camera. Opening it once saves the token to that phone's browser and cleans the token out
+of the visible URL; after that the page just works like a bookmark/home-screen icon.
+
 ## Status
 
 - Power on/off: verified on controller `B4E842B3113C` (AK001-ZJ21412, 192.168.4.93).
