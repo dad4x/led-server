@@ -704,6 +704,17 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, deviceList().find((d) => d.mac === mac));
       }
 
+      if (req.method === 'POST' && action === 'sync') {
+        // Reset this device's own fade phase (if it's running one) and break any group
+        // binding, without touching power state - the device-level equivalent of a
+        // group's reapply/sync button, but pointed only at itself.
+        if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
+        resyncFade(mac);
+        setDeviceLastGroup(mac, null);
+        saveRegistry();
+        return json(res, 200, deviceList().find((d) => d.mac === mac));
+      }
+
       if (action === 'groups' && sub) {
         if ((req.method === 'POST' || req.method === 'DELETE')) {
           if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');

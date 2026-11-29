@@ -35,6 +35,7 @@ The server must be on the same subnet as the controllers, because discovery uses
 - `POST /api/groups/:group/sync` - jump every member currently running a fade back to that fade's configured start point
 - `GET /api/group-intent` - every group's remembered program/color (what it was last told to do, shared across all browsers)
 - `POST /api/devices/:mac/rebind` with `{"group":"garage"}` - apply one group's remembered program/color to just this device, and mark it as the group "owning" this device's state
+- `POST /api/devices/:mac/sync` - reset this device's own fade phase (if running one) and break its group binding, without touching power state
 - `GET /api/fades` - list fade presets (`id, name, startHue, speedSec, brightness, reverse`)
 - `POST /api/fades` with `{"name":"Porch fade"}` - create a new preset (defaults: hue 0, 5s/rev, 100% brightness, not reversed)
 - `POST /api/fades/:id` with any of `{name, startHue, speedSec, brightness, reverse}` - update a preset; `startHue` (0-359) only takes effect for devices newly switched onto it or synced, not devices already fading
@@ -115,6 +116,10 @@ telling you which group currently "owns" a device, and faint is easy to miss). A
 the device directly instead - its own on/off/color/program - clears the binding; none are
 lit then. Click a chip's label (not its checkbox) to re-bind the device to that group's
 current setting right now - this works regardless of membership, the same way `all` does.
+
+A device's icon slot (same reserved spot as groups) holds rename in admin mode; otherwise
+it's a sync button (↻) - resets the device's own fade phase if it's running one, and
+breaks its group binding, without touching power state.
 
 Each preset also shows a live color chip (same column as every device/group's color
 swatch), sampling whichever current device happens to be running it - same idea as a

@@ -587,15 +587,30 @@ function renderDevices() {
       }
     };
 
-    renameBtn.classList.toggle('invisible', !adminMode);
-    renameBtn.onclick = async () => {
-      const name = prompt('Name for this controller (e.g. where it is):', d.name);
-      if (name === null) return;
-      try {
-        await api('POST', '/api/devices/' + d.mac, { name });
-        await loadDevices();
-      } catch (e) { alert(e.message); }
-    };
+    // Same reserved-icon-slot pattern as groups: admin mode prioritizes rename; otherwise
+    // the slot holds a sync button (reset fade phase + break any group binding, without
+    // touching power state).
+    if (adminMode) {
+      renameBtn.textContent = '✎';
+      renameBtn.classList.remove('invisible');
+      renameBtn.onclick = async () => {
+        const name = prompt('Name for this controller (e.g. where it is):', d.name);
+        if (name === null) return;
+        try {
+          await api('POST', '/api/devices/' + d.mac, { name });
+          await loadDevices();
+        } catch (e) { alert(e.message); }
+      };
+    } else {
+      renameBtn.textContent = '↻';
+      renameBtn.classList.remove('invisible');
+      renameBtn.onclick = async () => {
+        try {
+          await api('POST', '/api/devices/' + d.mac + '/sync', {});
+          await loadDevices();
+        } catch (e) { alert(e.message); }
+      };
+    }
 
     // 'all' plus every named group. Lit = the one group (if any) that last actually
     // pushed its program/color to this device - independent of membership, which is why
