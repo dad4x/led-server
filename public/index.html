@@ -16,7 +16,7 @@
   h1 { font-size: 1.3rem; margin: 0; }
   h2 { font-size: 1rem; color: #aaa; margin: 20px 0 8px; }
   .topbar { display: flex; align-items: center; margin-bottom: 12px; }
-  .card { background: #1d1d1d; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+  .card { background: #1d1d1d; border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   /* Fixed-width columns for the main control line on every group and device row, so
      On/Off/program/color land at identical x-positions no matter how long the name is or
@@ -37,6 +37,11 @@
      actually shrinks to this column's width instead of overflowing it */
   .control-row input[type=color] { width: 100%; }
   .control-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The name cell has unused height below a short name anyway (the row is as tall as the
+     40px buttons regardless), so a group's status fits right under the name within that
+     same space instead of needing its own separate row below the whole card. */
+  .name-stack { display: flex; flex-direction: column; justify-content: center; gap: 1px; min-width: 0; }
+  .name-stack .group-status { color: #888; font-size: .75rem; line-height: 1; }
   /* the base button padding (14px each side) leaves too little room for "Off" in a 48px
      column once border-box is accounted for */
   .control-row button.on, .control-row button.off { padding-left: 6px; padding-right: 6px; }
@@ -343,12 +348,12 @@ function renderFades() {
       '<div class="row deleteRow" style="margin-top:4px" hidden>' +
         '<button class="ghost danger">Delete preset</button>' +
       '</div>' +
-      '<div class="row" style="margin-top:8px">' +
+      '<div class="control-row" style="margin-top:8px">' +
         '<span class="slider-label">Start</span>' +
         '<input type="color">' +
-        '<div class="color-chip invisible"></div>' +
         '<span class="slider-value"></span>' +
         '<label class="chip"><input type="checkbox"> <span>Reverse</span></label>' +
+        '<div class="color-chip invisible"></div>' +
       '</div>' +
       '<div class="row" style="margin-top:4px">' +
         '<span class="slider-label">Speed</span>' +
@@ -450,17 +455,16 @@ function renderGroups() {
     card.className = 'card';
     card.innerHTML =
       '<div class="control-row">' +
-        '<strong></strong>' +
+        '<div class="name-stack"><strong></strong><span class="group-status"></span></div>' +
         '<button class="on">On</button><button class="off">Off</button>' +
         '<select class="program"></select>' +
         '<input type="color" value="#ffffff">' +
         '<button class="danger icon invisible">−</button>' +
-      '</div>' +
-      '<div class="muted"></div>';
+      '</div>';
     card.querySelector('strong').textContent = g === 'all' ? 'All' : g;
     const members = devices.filter((d) => (g === 'all' ? true : (d.groups || []).includes(g)));
     const onlineCount = members.filter((d) => d.online).length;
-    card.querySelector('.muted').textContent =
+    card.querySelector('.group-status').textContent =
       members.length === 0 ? 'no devices' : onlineCount === 0 ? 'offline' : onlineCount === members.length ? 'online' : 'partial';
     const [onB, offB, colour, delB] = card.querySelectorAll('button, input');
     const groupProgram = lastGroupProgram.get(g) || 'color';

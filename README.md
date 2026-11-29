@@ -121,12 +121,13 @@ A device's icon slot (same reserved spot as groups) holds rename in admin mode; 
 it's a sync button (↻) - resets the device's own fade phase if it's running one, and
 breaks its group binding, without touching power state.
 
-Each preset also shows a color chip next to Start, same size, so the two are directly
-comparable at a glance: what it's configured to begin at vs. what it's actually showing
-right now. It samples whichever current device happens to be running that preset - same
-idea as a group's swatch, just scoped to "running this preset" instead of "member of this
-group" - and falls back to the preset's own Start color when nothing's currently running
-it, so the chip is never just an empty gap.
+Each preset also shows a color chip at the end of the Start row - same line as the Start
+picker, and the same right-edge column every device/group swatch sits in - so "configured
+to begin at" and "actually showing right now" are directly comparable, in a position
+that's consistent across the whole page. It samples whichever current device happens to be
+running that preset - same idea as a group's swatch, just scoped to "running this preset"
+instead of "member of this group" - and falls back to the preset's own Start color when
+nothing's currently running it, so the chip is never just an empty gap.
 
 Every device/group's program dropdown lists `Color` plus every fade preset grouped under a
 "Fade" heading, so they stay visually distinct once there's more than one or two presets.
