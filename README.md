@@ -83,6 +83,11 @@ complementary) presets drift out of their intended relationship over time - whoe
 switched on first is further along. "All" on/off also re-syncs every currently-fading
 device back to its own preset's start point.
 
+Turning a group **on** also pushes that group's current program/color to its members
+first - otherwise "on" would just show whatever the hardware last happened to have, which
+could be left over from a different group's last action (e.g. group B left it orange, then
+turning group A on should show group A's color, not that leftover orange).
+
 **A group's displayed program and color are its own remembered intent, not something read
 back from its members.** A device can belong to several groups (and always belongs to
 `all`), so whichever group (or `all`) last acted on it wins - a device can easily be

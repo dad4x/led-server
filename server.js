@@ -813,6 +813,18 @@ const server = http.createServer(async (req, res) => {
         }
         saveRegistry();
         const results = await applyToTargets(macs, powerFrame(on));
+        if (on) {
+          // Powering on via a group should bring its devices to *that group's* current
+          // state - otherwise "on" just shows whatever color the hardware last happened to
+          // have, which could be left over from a completely different group's last action.
+          const intent = groupIntentFor(id);
+          if (intent.program && intent.program !== DEFAULT_PROGRAM) {
+            for (const mac of macs) setDeviceProgram(mac, intent.program);
+          } else if (intent.color) {
+            const colorResults = await applyToTargets(macs, colorFrame(intent.color.r, intent.color.g, intent.color.b));
+            for (const r of colorResults) if (r.ok) lastSentColor.set(r.mac, intent.color);
+          }
+        }
         // "All" on/off is also a natural moment to re-align every fade to its configured start.
         if (id === ALL_GROUP) for (const mac of macs) resyncFade(mac);
         return json(res, 200, results);
