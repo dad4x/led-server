@@ -604,7 +604,12 @@ function renderDevices() {
     // (named groups, admin only) is a separate, purely structural membership toggle.
     const membershipRow = card.querySelector('.memberships');
     membershipRow.hidden = false;
-    for (const g of groups) {
+    // Outside admin mode, a group the device isn't even in is just clutter - nothing you
+    // can do with it (no checkbox to show, and rebinding to a group you're not a member of
+    // is an admin-ish move). Admin mode shows every group regardless, since that's where
+    // membership actually gets managed.
+    const visibleGroups = groups.filter((g) => g === 'all' || adminMode || (d.groups || []).includes(g));
+    for (const g of visibleGroups) {
       const isAll = g === 'all';
       const chip = document.createElement('span');
       chip.className = 'chip' + (d.lastGroup === g ? ' on' : '');
