@@ -103,10 +103,13 @@ shows ↻, since it can't be deleted).
 
 Each device also shows a chip per group it could follow - `All` (no checkbox; membership
 in it isn't optional) plus every named group (checkbox, admin-only, purely structural
-membership). Whichever one last actually pushed its program/color to this device is lit;
-none are lit if the device was last set directly, not through a group. Click a chip's label
-(not its checkbox) to re-bind the device to that group's current setting right now - this
-works regardless of membership, the same way `all` does.
+membership). A device is always a member of its checked groups, but is bound to at most
+one at a time: whichever group's on/off, color, program, or sync most recently acted on it
+is lit (a strong blue fill, not just a subtle background shift, since this is the one thing
+telling you which group currently "owns" a device, and faint is easy to miss). Acting on
+the device directly instead - its own on/off/color/program - clears the binding; none are
+lit then. Click a chip's label (not its checkbox) to re-bind the device to that group's
+current setting right now - this works regardless of membership, the same way `all` does.
 
 Each preset also shows a live color chip (same column as every device/group's color
 swatch), sampling whichever current device happens to be running it - same idea as a

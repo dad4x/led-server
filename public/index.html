@@ -67,9 +67,12 @@
   .slider-value { color: #888; font-size: .85rem; width: 56px; text-align: right; }
   .muted { color: #888; font-size: .85rem; margin-top: 4px; word-break: break-all; }
   .offline strong { color: #777; }
-  .chip { display: inline-flex; align-items: center; gap: 4px; background: #2a2a2a; border-radius: 16px; padding: 4px 10px; font-size: .85rem; cursor: pointer; user-select: none; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; background: #2a2a2a; border: 1px solid transparent; border-radius: 16px; padding: 4px 10px; font-size: .85rem; cursor: pointer; user-select: none; }
   .chip input { margin: 0; }
-  .chip.on { background: #334; }
+  /* Bold fill + lighter ring + bold text, not just a subtle background shift - this is the
+     one thing telling you which group a device is currently bound to, so it needs to read
+     at a glance, not just on close inspection. */
+  .chip.on { background: #1d4ed8; border-color: #60a5fa; color: #fff; font-weight: 600; }
   .bottombar { margin-top: 24px; justify-content: space-between; }
   /* Admin toggle switch */
   .switch-wrap { display: flex; align-items: center; gap: 8px; font-size: .9rem; color: #aaa; }

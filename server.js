@@ -653,8 +653,12 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST' && action === 'power') {
         if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
         const on = Boolean(body.on);
-        const results = await applyToTargets([mac], powerFrame(on));
+        // Set this *before* sending: a fade tick can fire while the power command is still
+        // in flight (TCP connect + the 150ms inter-command gap), and if it still sees the
+        // old power state it'll send a frame that undoes an "Off" that hasn't landed yet -
+        // that's the "takes two clicks" symptom, fixed by closing this race.
         lastPowerOn.set(mac, on);
+        const results = await applyToTargets([mac], powerFrame(on));
         setDeviceLastGroup(mac, null); // a direct device action means no group "owns" this anymore
         saveRegistry();
         return json(res, 200, results);
@@ -803,8 +807,12 @@ const server = http.createServer(async (req, res) => {
 
       if (action === 'power') {
         const on = Boolean(body.on);
+        for (const mac of macs) {
+          lastPowerOn.set(mac, on); // before sending - see device route for why
+          setDeviceLastGroup(mac, id); // on/off is an order too - this group now owns these devices
+        }
+        saveRegistry();
         const results = await applyToTargets(macs, powerFrame(on));
-        for (const mac of macs) lastPowerOn.set(mac, on);
         // "All" on/off is also a natural moment to re-align every fade to its configured start.
         if (id === ALL_GROUP) for (const mac of macs) resyncFade(mac);
         return json(res, 200, results);
