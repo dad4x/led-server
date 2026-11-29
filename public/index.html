@@ -55,7 +55,10 @@
      plain rectangle Chrome/desktop already draws, instead of looking like two different
      controls depending on the device. border-radius is explicit since the swatch no longer
      inherits a native shape from either platform. */
-  input[type=color] { width: 56px; height: 40px; border: 0; background: none; padding: 0; -webkit-appearance: none; appearance: none; border-radius: 6px; }
+  /* 40px to match the control-row color column's width - the only place this base size
+     isn't already overridden is the fade preset's Start picker, which should read as the
+     same size as the "current color" chip sitting in that same column on every other row. */
+  input[type=color] { width: 40px; height: 40px; border: 0; background: none; padding: 0; -webkit-appearance: none; appearance: none; border-radius: 6px; }
   input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
   input[type=color]::-webkit-color-swatch { border: 0; border-radius: 6px; }
   input[type=text] { background: #2a2a2a; border: 1px solid #444; color: #eee; border-radius: 8px; padding: 8px 10px; font-size: 1rem; }
@@ -293,12 +296,21 @@ async function loadGroupIntent() {
 function updateFadeColorChips() {
   document.querySelectorAll('#fades .card').forEach((card) => {
     const chip = card.querySelector('.color-chip');
-    const sample = devices.find((d) => d.program === card.dataset.fadeId && d.color);
+    const fadeId = card.dataset.fadeId;
+    const sample = devices.find((d) => d.program === fadeId && d.color);
     if (sample) {
       chip.style.background = rgbToHex(sample.color);
       chip.classList.remove('invisible');
     } else {
-      chip.classList.add('invisible');
+      // Nothing's actively running it right now - show the preset's own configured start
+      // color instead of leaving the chip blank, so it's never just an empty gap.
+      const preset = fades.find((p) => p.id === fadeId);
+      if (preset) {
+        chip.style.background = hexFromHue(preset.startHue);
+        chip.classList.remove('invisible');
+      } else {
+        chip.classList.add('invisible');
+      }
     }
   });
 }
@@ -359,11 +371,12 @@ function renderFades() {
 
     startInput.value = hexFromHue(p.startHue);
     startValue.textContent = Math.round(p.startHue) + '°';
-    startInput.onchange = () => {
+    startInput.onchange = async () => {
       const [r, g, b] = hexToRgb(startInput.value);
       const hue = hueFromRgb(r, g, b);
       startValue.textContent = hue + '°';
-      updateFade(p.id, { startHue: hue });
+      await updateFade(p.id, { startHue: hue });
+      updateFadeColorChips(); // reflect the new start color immediately if nothing's live
     };
 
     speedInput.value = p.speedSec;
