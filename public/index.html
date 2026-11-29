@@ -29,7 +29,9 @@
      spacers), but its name and live-color-chip columns still line up exactly with every
      group/device row. Delete lives on its own line below instead of a second icon here,
      so the header keeps the same six columns as every other row. */
-  .color-chip { height: 40px; border-radius: 6px; background: #333; }
+  /* Sits next to Start in its own flex row now (not a control-row grid cell), so its width
+     needs to be explicit - matches Start's own 40px so they read as directly comparable. */
+  .color-chip { width: 40px; height: 40px; border-radius: 6px; background: #333; flex: none; }
   .control-row > * { min-width: 0; width: 100%; }
   /* wins over the global input[type=color]{width:56px} by specificity, so the swatch
      actually shrinks to this column's width instead of overflowing it */
@@ -334,10 +336,8 @@ function renderFades() {
     card.className = 'card';
     card.dataset.fadeId = p.id;
     card.innerHTML =
-      '<div class="control-row">' +
-        '<strong></strong>' +
-        '<span></span><span></span><span></span>' +
-        '<div class="color-chip invisible"></div>' +
+      '<div class="row">' +
+        '<strong style="flex:1"></strong>' +
         '<button class="icon rename invisible">✎</button>' +
       '</div>' +
       '<div class="row deleteRow" style="margin-top:4px" hidden>' +
@@ -346,6 +346,7 @@ function renderFades() {
       '<div class="row" style="margin-top:8px">' +
         '<span class="slider-label">Start</span>' +
         '<input type="color">' +
+        '<div class="color-chip invisible"></div>' +
         '<span class="slider-value"></span>' +
         '<label class="chip"><input type="checkbox"> <span>Reverse</span></label>' +
       '</div>' +
