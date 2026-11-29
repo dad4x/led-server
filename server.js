@@ -395,6 +395,11 @@ const FADE_TICK_MS = 200;
 // fadePresets every tick, so live edits to speed/brightness/reverse take effect
 // immediately - only startHue is "sticky" (applied at loop start and on sync).
 const fadeLoops = new Map();
+// Last power state we commanded, per mac (true/false; absent = never explicitly set,
+// treated as on). A fade's tick checks this before sending a frame: this family of
+// controllers turns itself back on when it receives *any* color command, so a fade left
+// running would otherwise silently undo "Off" every 200ms, fighting it indefinitely.
+const lastPowerOn = new Map();
 
 function startFade(mac) {
   if (fadeLoops.has(mac)) return;
@@ -412,7 +417,8 @@ function startFade(mac) {
       return;
     }
     const step = ((360 * FADE_TICK_MS) / 1000 / p.speedSec) * (p.reverse ? -1 : 1);
-    state.hue = (state.hue + step + 360) % 360;
+    state.hue = (state.hue + step + 360) % 360; // phase keeps advancing even while paused
+    if (lastPowerOn.get(mac) === false) return; // we turned it off; don't fight that
     const [r, g, b] = hsvToRgb(state.hue, 1, p.brightness / 100);
     state.busy = true;
     sendToDevice(mac, colorFrame(r, g, b))
@@ -646,7 +652,9 @@ const server = http.createServer(async (req, res) => {
 
       if (req.method === 'POST' && action === 'power') {
         if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
-        const results = await applyToTargets([mac], powerFrame(Boolean(body.on)));
+        const on = Boolean(body.on);
+        const results = await applyToTargets([mac], powerFrame(on));
+        lastPowerOn.set(mac, on);
         setDeviceLastGroup(mac, null); // a direct device action means no group "owns" this anymore
         saveRegistry();
         return json(res, 200, results);
@@ -794,7 +802,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (action === 'power') {
-        const results = await applyToTargets(macs, powerFrame(Boolean(body.on)));
+        const on = Boolean(body.on);
+        const results = await applyToTargets(macs, powerFrame(on));
+        for (const mac of macs) lastPowerOn.set(mac, on);
         // "All" on/off is also a natural moment to re-align every fade to its configured start.
         if (id === ALL_GROUP) for (const mac of macs) resyncFade(mac);
         return json(res, 200, results);

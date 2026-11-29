@@ -72,6 +72,12 @@ Multiple devices/groups can run different presets at once, each independently pa
 useful for e.g. a porch fade and a walkway fade offset 180° apart. A device's color picker
 is disabled while it's running any fade preset, since the fade is what's driving the color.
 
+A fade's loop keeps ticking even after the device is turned off - these controllers turn
+themselves back on upon receiving *any* color command, so a fade that kept sending frames
+regardless of power state would silently undo "Off" every 200ms. The server tracks the
+power state it last commanded and pauses sending (without losing the fade's phase) while
+it believes the device is off, resuming on the next tick after it's turned back on.
+
 Since every device keeps advancing its own phase once started, devices on the same (or
 complementary) presets drift out of their intended relationship over time - whoever was
 switched on first is further along. "All" on/off also re-syncs every currently-fading
