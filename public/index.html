@@ -77,6 +77,7 @@
   .slider-value { color: #888; font-size: .85rem; width: 56px; text-align: right; }
   .muted { color: #888; font-size: .85rem; margin-top: 4px; word-break: break-all; }
   .offline strong { color: #777; }
+  .notice { background: #3b2e10; color: #ffd27a; border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; font-size: .9rem; }
   .chip { display: inline-flex; align-items: center; gap: 4px; background: #2a2a2a; border: 1px solid transparent; border-radius: 16px; padding: 4px 10px; font-size: .85rem; cursor: pointer; user-select: none; }
   .chip input { margin: 0; }
   /* Bold fill + lighter ring + bold text, not just a subtle background shift - this is the
@@ -99,6 +100,8 @@
   <h1 id="pageTitle" style="flex:1">LED controllers</h1>
   <button class="icon rename invisible" id="titleRename">✎</button>
 </div>
+<div id="serverState" class="notice" hidden>Can't reach the LED server. Retrying...</div>
+<div id="notice" class="notice" role="status" hidden></div>
 
 <div class="section-head">
   <h2>Groups</h2>
@@ -146,7 +149,15 @@ function headers() {
 }
 
 async function api(method, path, body) {
-  const res = await fetch(path, { method, headers: headers(), body: body ? JSON.stringify(body) : undefined });
+  let res;
+  try {
+    res = await fetch(path, { method, headers: headers(), body: body ? JSON.stringify(body) : undefined });
+  } catch {
+    // The phone can't reach the server at all (wrong address, server down, off the network).
+    const err = new Error("Can't reach the LED server");
+    err.network = true;
+    throw err;
+  }
   if (res.status === 401) {
     const t = prompt('Access token');
     if (!t) throw new Error('unauthorized');
@@ -184,17 +195,49 @@ function colorPickerActive() {
   return Date.now() - lastColorPickerFocusAt < 3000;
 }
 
+// Inline status instead of popups. notify() shows a short message that clears itself.
+let noticeTimer = 0;
+function notify(message) {
+  const el = document.getElementById('notice');
+  el.textContent = message;
+  el.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { el.hidden = true; }, 6000);
+}
+
+// Discovery can keep listing a controller that then times out on commands (or its IP has
+// moved), so a failed command is the better signal that it's unreachable. A device whose
+// command failed shows as offline on its card until a command to it succeeds, even if the
+// server still lists it as online.
+const failedAt = new Map(); // mac -> time of its last failed command
+
+function isUnreachable(d) {
+  return !d.online || failedAt.has(d.mac);
+}
+
+function setServerDown(down) {
+  document.getElementById('serverState').hidden = !down;
+}
+
 async function act(path, body) {
   try {
     const results = await api('POST', path, body);
-    const failed = Array.isArray(results) ? results.filter((r) => !r.ok) : [];
-    if (failed.length) alert('Failed: ' + failed.map((f) => f.mac + ' (' + f.error + ')').join(', '));
+    const list = Array.isArray(results) ? results : [];
+    for (const r of list) {
+      if (r.ok) failedAt.delete(r.mac);
+      else failedAt.set(r.mac, Date.now());
+    }
+    const failed = list.filter((r) => !r.ok);
+    if (failed.length) {
+      const names = failed.map((f) => (devices.find((d) => d.mac === f.mac) || {}).name || f.mac);
+      notify("Couldn't reach " + names.join(', ') + '. Shown as offline.');
+    }
     // Other swatches showing this same device (other groups, its own device row) need to
     // pick up the change too, not just the control that was just used.
     await loadDevices();
     updateFadeColorChips();
   } catch (e) {
-    alert(e.message);
+    notify(e.message);
   }
 }
 
@@ -211,7 +254,7 @@ document.getElementById('titleRename').onclick = async () => {
   try {
     ({ title: pageTitle } = await api('POST', '/api/title', { title }));
     renderTitle();
-  } catch (e) { alert(e.message); }
+  } catch (e) { notify(e.message); }
 };
 
 async function loadTitle() {
@@ -328,7 +371,7 @@ async function updateFade(id, patch) {
     const idx = fades.findIndex((p) => p.id === id);
     if (idx !== -1) fades[idx] = updated;
   } catch (e) {
-    alert(e.message);
+    notify(e.message);
     renderFades(); // revert any optimistic UI back to the last-known-good settings
   }
 }
@@ -418,7 +461,7 @@ function renderFades() {
         renderFades();
         programs = await api('GET', '/api/programs');
         await loadDevices(); // devices that were on this preset are now back on 'color'
-      } catch (e) { alert(e.message); }
+      } catch (e) { notify(e.message); }
     };
 
     el.appendChild(card);
@@ -437,7 +480,7 @@ document.getElementById('addFadeBtn').onclick = async () => {
     programs = await api('GET', '/api/programs');
     renderGroups();
     renderDevices();
-  } catch (e) { alert(e.message); }
+  } catch (e) { notify(e.message); }
 };
 
 async function loadFades() {
@@ -463,7 +506,7 @@ function renderGroups() {
       '</div>';
     card.querySelector('strong').textContent = g === 'all' ? 'All' : g;
     const members = devices.filter((d) => (g === 'all' ? true : (d.groups || []).includes(g)));
-    const onlineCount = members.filter((d) => d.online).length;
+    const onlineCount = members.filter((d) => !isUnreachable(d)).length;
     card.querySelector('.group-status').textContent =
       members.length === 0 ? 'no devices' : onlineCount === 0 ? 'offline' : onlineCount === members.length ? 'online' : 'partial';
     const [onB, offB, colour, delB] = card.querySelectorAll('button, input');
@@ -503,7 +546,7 @@ function renderGroups() {
           await act('/api/groups/' + encodeURIComponent(g) + '/color', { r, g: b2, b: b3 });
         }
         await loadDevices();
-      } catch (e) { alert(e.message); }
+      } catch (e) { notify(e.message); }
     };
     if (g === 'all') {
       // 'all' can never be deleted, so this slot always holds the reapply/sync button.
@@ -521,7 +564,7 @@ function renderGroups() {
           groups = await api('DELETE', '/api/groups/' + encodeURIComponent(g));
           renderGroups();
           await loadDevices();
-        } catch (e) { alert(e.message); }
+        } catch (e) { notify(e.message); }
       };
     } else {
       delB.textContent = '↻';
@@ -541,7 +584,7 @@ document.getElementById('addGroupBtn').onclick = async () => {
   try {
     groups = await api('POST', '/api/groups', { name: trimmed });
     renderGroups();
-  } catch (e) { alert(e.message); }
+  } catch (e) { notify(e.message); }
 };
 
 async function loadGroups() {
@@ -556,7 +599,8 @@ function renderDevices() {
   el.innerHTML = '';
   for (const d of devices) {
     const card = document.createElement('div');
-    card.className = 'card' + (d.online ? '' : ' offline');
+    const unreachable = isUnreachable(d);
+    card.className = 'card' + (unreachable ? ' offline' : '');
     card.innerHTML =
       '<div class="control-row">' +
         '<strong></strong>' +
@@ -570,7 +614,7 @@ function renderDevices() {
     card.querySelector('strong').textContent = d.name;
     const muted = card.querySelector('.muted');
     muted.append(d.mac + ' · ' + (d.ip || 'no IP') + ' · ');
-    if (d.online) {
+    if (!unreachable) {
       muted.append('online');
     } else {
       const b = document.createElement('b');
@@ -601,7 +645,7 @@ function renderDevices() {
         colourInput.disabled = updated.program === 'colorfade';
       } catch (e) {
         programSelect.value = previous;
-        alert(e.message);
+        notify(e.message);
       }
     };
 
@@ -617,7 +661,7 @@ function renderDevices() {
         try {
           await api('POST', '/api/devices/' + d.mac, { name });
           await loadDevices();
-        } catch (e) { alert(e.message); }
+        } catch (e) { notify(e.message); }
       };
     } else {
       renameBtn.textContent = '↻';
@@ -626,7 +670,7 @@ function renderDevices() {
         try {
           await api('POST', '/api/devices/' + d.mac + '/sync', {});
           await loadDevices();
-        } catch (e) { alert(e.message); }
+        } catch (e) { notify(e.message); }
       };
     }
 
@@ -657,7 +701,7 @@ function renderDevices() {
             await api(cb.checked ? 'POST' : 'DELETE', '/api/devices/' + d.mac + '/groups/' + encodeURIComponent(g));
           } catch (e) {
             cb.checked = !cb.checked;
-            alert(e.message);
+            notify(e.message);
           }
         };
         chip.appendChild(cb);
@@ -670,7 +714,7 @@ function renderDevices() {
         try {
           await api('POST', '/api/devices/' + d.mac + '/rebind', { group: g });
           await loadDevices(); // program/color/lastGroup all potentially changed
-        } catch (e) { alert(e.message); }
+        } catch (e) { notify(e.message); }
       };
       membershipRow.appendChild(chip);
     }
@@ -703,7 +747,7 @@ document.getElementById('rescan').onclick = async () => {
     devices = await api('POST', '/api/discover');
     renderDevices();
     renderGroups();
-  } catch (e) { alert(e.message); }
+  } catch (e) { notify(e.message); }
 };
 
 // Keep displayed colors matching reality (e.g. a running color-fade, a change made outside
@@ -719,8 +763,10 @@ setInterval(async () => {
     await loadGroupIntent();
     await loadDevices(); // re-renders devices and groups using the refreshed intent
     updateFadeColorChips();
-  } catch {
-    // transient poll failures aren't worth bothering anyone with
+    setServerDown(false);
+  } catch (e) {
+    // Only a dead connection to the server is shown; other poll errors just retry next tick.
+    setServerDown(Boolean(e.network));
   } finally {
     polling = false;
   }
@@ -735,7 +781,7 @@ setInterval(async () => {
     await loadGroupIntent();
     await loadDevices();
     updateFadeColorChips();
-  } catch (e) { alert(e.message); }
+  } catch (e) { notify(e.message); }
 })();
 </script>
 </body>
