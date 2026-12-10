@@ -24,6 +24,8 @@ The server must be on the same subnet as the controllers, because discovery uses
 - `POST /api/discover` - rescan now
 - `POST /api/devices/:mac/power` with `{"on": true}` or `{"on": false}`
 - `POST /api/power` with `{"on": true}` or `{"on": false}` - turn every reachable controller on or off. Power only: group bindings, programs and fade phases are left alone (the per-device and per-group power actions do record what owns the device)
+- `POST /api/fades/:id/power` with `{"on": true}` or `{"on": false}` - power every reachable controller running that preset. Power only, like `/api/power`
+- `DELETE /api/devices/:mac` - forget a controller: removes its name, groups, program and any running fade. If it's still on the network, discovery lists it again as Unassigned
 - `POST /api/devices/:mac/color` with `{"r":255,"g":0,"b":0}`
 - `POST /api/devices/:mac` with `{"name":"Desk"}` - rename a device
 - `GET /api/groups` - list group names; always starts with the built-in `all`
@@ -31,15 +33,15 @@ The server must be on the same subnet as the controllers, because discovery uses
 - `DELETE /api/groups/:group` - delete a group (removes it from every device's membership); `all` can't be deleted
 - `POST /api/devices/:mac/groups/:group` / `DELETE /api/devices/:mac/groups/:group` - add/remove a device from a group (a device can belong to several groups)
 - `POST /api/groups/:group/power` and `/color` - `all` targets every registered device regardless of membership
-- `GET /api/programs` - list available programs for the dropdown: `color` plus every fade preset (`id`, `name`)
-- `POST /api/devices/:mac/program` and `POST /api/groups/:group/program` with `{"program":"<id>"}` - switch what a device (or every device in a group) is running; `<id>` is `color` or a fade preset's id
+- `GET /api/programs` - list the programs in picker order (`id`, `name`, `type`): `warm` and `daylight` (built-in colour programs), `color`, then every user-made program. `type` is `color` (a fixed colour) or `colorfade`
+- `POST /api/devices/:mac/program` and `POST /api/groups/:group/program` with `{"program":"<id>"}` - switch what a device (or every device in a group) is running; `<id>` is any id from `/api/programs`. A colour program (`warm`, `daylight`, or one you made) sends its colour once and the device then holds it; picking a colour by hand switches back to `color`
 - `POST /api/groups/:group/sync` - jump every member currently running a fade back to that fade's configured start point
 - `GET /api/group-intent` - every group's remembered program/color (what it was last told to do, shared across all browsers)
 - `POST /api/devices/:mac/rebind` with `{"group":"garage"}` - apply one group's remembered program/color to just this device, and mark it as the group "owning" this device's state
 - `POST /api/devices/:mac/sync` - reset this device's own fade phase (if running one) and break its group binding, without touching power state
-- `GET /api/fades` - list fade presets (`id, name, startHue, speedSec, brightness, reverse`)
-- `POST /api/fades` with `{"name":"Porch fade"}` - create a new preset (defaults: hue 0, 5s/rev, 100% brightness, not reversed)
-- `POST /api/fades/:id` with any of `{name, startHue, speedSec, brightness, reverse}` - update a preset; `startHue` (0-359) only takes effect for devices newly switched onto it or synced, not devices already fading
+- `GET /api/fades` - list user-made programs: `colorfade` programs (`id, type, name, startHue, speedSec, brightness, reverse`) and `color` programs (`id, type, name, rgb`)
+- `POST /api/fades` with `{"type":"colorfade"|"color"}` - create a program. `name` is optional: when omitted the server generates one ("Color 2", "Color fade 2"). Fades start with the defaults (hue 0, 5s/rev, 100% brightness, not reversed); colour programs start white
+- `POST /api/fades/:id` - update a program. A fade takes any of `{name, startHue, speedSec, brightness, reverse}`; `startHue` (0-359) only takes effect for devices newly switched onto it or synced, not devices already fading. A colour program takes `{name, rgb:{r,g,b}}` and pushes the new colour to every online device running it
 - `DELETE /api/fades/:id` - delete a preset; any device running it switches back to `color`
 
 Send the token as `Authorization: Bearer <token>` when `LED_TOKEN` is set.
