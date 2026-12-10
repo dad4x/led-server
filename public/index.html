@@ -15,7 +15,7 @@
   body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
   h1 { font-size: 1.3rem; margin: 0; }
   h2 { font-size: 1rem; color: #aaa; margin: 20px 0 8px; }
-  .topbar { display: flex; align-items: center; margin-bottom: 12px; }
+  .topbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
   .card { background: #1d1d1d; border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   /* Fixed-width columns for the main control line on every group and device row, so
@@ -24,7 +24,7 @@
      min-width:auto lets its content override an explicit `width`, so a wider glyph (↻) or
      longer name quietly shifted everything after it. Grid's fixed tracks don't have that
      problem - min-width:0 on the cells is enough to stop content from expanding them. */
-  .control-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px 44px 115px 40px 24px; gap: 6px; align-items: center; }
+  .control-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px 115px 40px 24px; gap: 6px; align-items: center; }
   /* A fade preset's header has no on/off/program of its own (those cells are blank
      spacers), but its name and live-color-chip columns still line up exactly with every
      group/device row. Delete lives on its own line below instead of a second icon here,
@@ -42,15 +42,20 @@
      same space instead of needing its own separate row below the whole card. */
   .name-stack { display: flex; flex-direction: column; justify-content: center; gap: 1px; min-width: 0; }
   .name-stack .group-status { color: #888; font-size: .75rem; line-height: 1; }
-  /* the base button padding (14px each side) leaves too little room for "Off" in a 48px
-     column once border-box is accounted for */
-  .control-row button.on, .control-row button.off { padding-left: 6px; padding-right: 6px; }
   button { padding: 10px 14px; border: 0; border-radius: 8px; background: #333; color: #eee; font-size: 1rem; }
-  button.on { background: #2e7d32; }
-  button.off { background: #555; }
+  /* One power control per row (and one for everything in the title bar). It lights up while
+     the thing it controls is on. */
+  button.power { width: 44px; height: 40px; padding: 0; display: flex; align-items: center; justify-content: center; background: #333; color: #777; }
+  button.power svg { width: 22px; height: 22px; display: block; }
+  button.power.lit { background: #2e7d32; color: #fff; box-shadow: 0 0 12px 2px rgba(102, 187, 106, .55); }
+  button.power:disabled { opacity: .35; }
   button.ghost { background: none; color: #888; padding: 4px 8px; font-size: .85rem; }
   button.icon { background: none; padding: 0; font-size: 1.6rem; line-height: 1; text-align: center; }
   button.danger { color: #e57373; }
+  /* Title-bar controls: big enough to hit easily, with clear space between them. */
+  #masterPower { width: 48px; height: 44px; }
+  button.expand { width: 48px; height: 44px; padding: 0; margin-left: 12px; display: flex; align-items: center; justify-content: center; background: #2a2a2a; color: #ccc; font-size: 1.6rem; line-height: 1; border-radius: 8px; transition: transform .15s; }
+  button.expand[aria-expanded="true"] { transform: rotate(180deg); }
   .section-head { display: flex; align-items: center; justify-content: space-between; margin: 20px 0 8px; }
   .section-head h2 { margin: 0; }
   /* lines the + up with the − inside the group cards below, which sit 12px in from the card edge */
@@ -99,10 +104,13 @@
 <div class="topbar row">
   <h1 id="pageTitle" style="flex:1">LED controllers</h1>
   <button class="icon rename invisible" id="titleRename">✎</button>
+  <button class="power" id="masterPower" aria-label="Turn all reachable controllers on or off" disabled></button>
+  <button class="icon expand" id="expandToggle" aria-expanded="false" aria-label="Show details">▾</button>
 </div>
 <div id="serverState" class="notice" hidden>Can't reach the LED server. Retrying...</div>
 <div id="notice" class="notice" role="status" hidden></div>
 
+<div id="details" hidden>
 <div class="section-head">
   <h2>Groups</h2>
   <button class="icon" id="addGroupBtn" hidden>+</button>
@@ -125,6 +133,9 @@
     <span class="switch"><input type="checkbox" id="adminToggle"><span class="slider"></span></span>
   </label>
 </div>
+</div>
+<!-- end #details -->
+
 
 <script>
 // A link like http://host:8080/?token=... stores the token and cleans the URL,
@@ -137,6 +148,15 @@ if (urlToken) {
 
 let token = localStorage.getItem('ledToken') || '';
 let adminMode = localStorage.getItem('adminMode') === '1';
+// The details (groups, programs, devices) stay hidden until expanded; this remembers the choice.
+let expanded = localStorage.getItem('expanded') === '1';
+// Icon for every power button, drawn as SVG so it doesn't depend on a font.
+const POWER_ICON =
+  '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+  '<path d="M12 2.5v9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>' +
+  '<path d="M6.5 6.2a8 8 0 1 0 11 0" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>' +
+  '</svg>';
+document.getElementById('masterPower').innerHTML = POWER_ICON;
 let groups = ['all'];
 let devices = [];
 let pageTitle = 'LED controllers';
@@ -205,14 +225,10 @@ function notify(message) {
   noticeTimer = setTimeout(() => { el.hidden = true; }, 6000);
 }
 
-// Discovery can keep listing a controller that then times out on commands (or its IP has
-// moved), so a failed command is the better signal that it's unreachable. A device whose
-// command failed shows as offline on its card until a command to it succeeds, even if the
-// server still lists it as online.
-const failedAt = new Map(); // mac -> time of its last failed command
-
+// The server reports whether each controller is answering (a status check plus every
+// command's result), so the page just follows d.online.
 function isUnreachable(d) {
-  return !d.online || failedAt.has(d.mac);
+  return !d.online;
 }
 
 function setServerDown(down) {
@@ -223,10 +239,6 @@ async function act(path, body) {
   try {
     const results = await api('POST', path, body);
     const list = Array.isArray(results) ? results : [];
-    for (const r of list) {
-      if (r.ok) failedAt.delete(r.mac);
-      else failedAt.set(r.mac, Date.now());
-    }
     const failed = list.filter((r) => !r.ok);
     if (failed.length) {
       const names = failed.map((f) => (devices.find((d) => d.mac === f.mac) || {}).name || f.mac);
@@ -245,8 +257,21 @@ async function act(path, body) {
 
 function renderTitle() {
   document.getElementById('pageTitle').textContent = pageTitle;
-  document.getElementById('titleRename').classList.toggle('invisible', !adminMode);
+  // The rename pencil is admin-only and lives in the expanded view, so the collapsed view is
+  // just the title, the master power button and the expand toggle.
+  document.getElementById('titleRename').classList.toggle('invisible', !(adminMode && expanded));
+  document.getElementById('details').hidden = !expanded;
+  const toggle = document.getElementById('expandToggle');
+  toggle.setAttribute('aria-expanded', String(expanded));
+  toggle.setAttribute('aria-label', expanded ? 'Hide details' : 'Show details');
 }
+
+document.getElementById('expandToggle').onclick = () => {
+  expanded = !expanded;
+  localStorage.setItem('expanded', expanded ? '1' : '0');
+  renderTitle();
+};
+renderTitle();
 
 document.getElementById('titleRename').onclick = async () => {
   const title = prompt('Page title:', pageTitle);
@@ -499,7 +524,7 @@ function renderGroups() {
     card.innerHTML =
       '<div class="control-row">' +
         '<div class="name-stack"><strong></strong><span class="group-status"></span></div>' +
-        '<button class="on">On</button><button class="off">Off</button>' +
+        '<button class="power" aria-label="Power"></button>' +
         '<select class="program"></select>' +
         '<input type="color" value="#ffffff">' +
         '<button class="danger icon invisible">−</button>' +
@@ -509,7 +534,7 @@ function renderGroups() {
     const onlineCount = members.filter((d) => !isUnreachable(d)).length;
     card.querySelector('.group-status').textContent =
       members.length === 0 ? 'no devices' : onlineCount === 0 ? 'offline' : onlineCount === members.length ? 'online' : 'partial';
-    const [onB, offB, colour, delB] = card.querySelectorAll('button, input');
+    const [powerB, colour, delB] = card.querySelectorAll('button, input');
     const groupProgram = lastGroupProgram.get(g) || 'color';
     if (groupProgram !== 'color') {
       // Show it actually fading: sample whichever current member happens to be running
@@ -520,8 +545,14 @@ function renderGroups() {
     } else if (lastGroupColor.has(g)) {
       colour.value = lastGroupColor.get(g);
     }
-    onB.onclick = () => act('/api/groups/' + encodeURIComponent(g) + '/power', { on: true });
-    offB.onclick = () => act('/api/groups/' + encodeURIComponent(g) + '/power', { on: false });
+    // Lit when every reachable member is on. A press turns the whole group the other way.
+    const reachableMembers = members.filter((d) => d.online);
+    const groupOn = reachableMembers.length > 0 && reachableMembers.every((d) => d.power === true);
+    powerB.innerHTML = POWER_ICON;
+    powerB.classList.toggle('lit', groupOn);
+    powerB.disabled = reachableMembers.length === 0;
+    powerB.setAttribute('aria-pressed', String(groupOn));
+    powerB.onclick = () => act('/api/groups/' + encodeURIComponent(g) + '/power', { on: !groupOn });
     colour.onchange = () => {
       lastGroupColor.set(g, colour.value);
       const [r, b2, b3] = hexToRgb(colour.value);
@@ -604,7 +635,7 @@ function renderDevices() {
     card.innerHTML =
       '<div class="control-row">' +
         '<strong></strong>' +
-        '<button class="on">On</button><button class="off">Off</button>' +
+        '<button class="power" aria-label="Power"></button>' +
         '<select class="program"></select>' +
         '<input type="color" value="#ffffff">' +
         '<button class="icon rename invisible">✎</button>' +
@@ -623,12 +654,15 @@ function renderDevices() {
     }
     if (d.model) muted.append(' · ' + d.model);
     const renameBtn = card.querySelector('.rename');
-    const onBtn = card.querySelector('button.on');
-    const offBtn = card.querySelector('button.off');
+    const powerBtn = card.querySelector('button.power');
     const colourInput = card.querySelector('input[type=color]');
     if (d.color) colourInput.value = rgbToHex(d.color);
-    onBtn.onclick = () => act('/api/devices/' + d.mac + '/power', { on: true });
-    offBtn.onclick = () => act('/api/devices/' + d.mac + '/power', { on: false });
+    // Lit while the controller reports itself on; a press flips it.
+    const lit = d.power === true;
+    powerBtn.innerHTML = POWER_ICON;
+    powerBtn.classList.toggle('lit', lit);
+    powerBtn.setAttribute('aria-pressed', String(lit));
+    powerBtn.onclick = () => act('/api/devices/' + d.mac + '/power', { on: !lit });
     colourInput.onchange = () => {
       const [r, g, b] = hexToRgb(colourInput.value);
       act('/api/devices/' + d.mac + '/color', { r, g, b });
@@ -723,10 +757,23 @@ function renderDevices() {
   }
 }
 
+// The master button: lit when every reachable controller is on. A press turns every reachable
+// controller the other way. It only changes power - not groups, programs or fades.
+function renderMasterPower() {
+  const btn = document.getElementById('masterPower');
+  const reachable = devices.filter((d) => d.online);
+  const on = reachable.length > 0 && reachable.every((d) => d.power === true);
+  btn.classList.toggle('lit', on);
+  btn.disabled = reachable.length === 0;
+  btn.setAttribute('aria-pressed', String(on));
+  btn.onclick = () => act('/api/power', { on: !on });
+}
+
 async function loadDevices() {
   devices = await api('GET', '/api/devices');
   renderDevices();
   renderGroups(); // group color swatches are derived from device colors
+  renderMasterPower();
 }
 
 // ---- Admin toggle ---------------------------------------------------------

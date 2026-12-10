@@ -76,8 +76,13 @@ let fadePresets = new Map();
 // per-device program or color which lives on the device itself.
 // group name -> { color: {r,g,b}|null, program: id|null }
 let groupIntent = new Map();
-// Devices that answered the most recent discovery: MAC -> { ip, model, lastSeen }
-const live = new Map();
+// Discovery directory: every controller a discovery scan has heard from, MAC -> { ip, model, lastSeen }.
+// Scans add and refresh entries but never remove them, so a controller that misses one scan
+// keeps its last known address. This answers "where is it" and "is there a new one".
+const directory = new Map();
+// Liveness: MAC -> { online, checkedAt }, set from the controller's own replies (a status
+// check, or the result of a command). Discovery doesn't touch this.
+const liveness = new Map();
 
 function normalizeMac(s) {
   const hex = String(s || '').replace(/[^0-9a-fA-F]/g, '').toUpperCase();
@@ -242,10 +247,9 @@ function discover(timeoutMs = 2000) {
 async function refreshDiscovery() {
   const found = await discover();
   const now = new Date().toISOString();
-  live.clear();
   let changed = false;
   for (const [mac, info] of found) {
-    live.set(mac, { ip: info.ip, model: info.model, lastSeen: now });
+    directory.set(mac, { ip: info.ip, model: info.model, lastSeen: now });
     if (registry[mac] && registry[mac].ip !== info.ip) {
       registry[mac].ip = info.ip;
       changed = true;
@@ -253,6 +257,8 @@ async function refreshDiscovery() {
   }
   if (changed) saveRegistry();
   console.log(`discovery: ${found.size} device(s) replied`);
+  // Check on everything we know about, including anything this scan just found.
+  await probeAll();
   return found;
 }
 
@@ -330,16 +336,59 @@ function queryRaw(ip, timeoutMs = 1500) {
   });
 }
 
+// ---- Liveness --------------------------------------------------------------
+// Whether a controller is working right now comes from talking to it: a read-only status
+// query every PROBE_EVERY_MS, plus the result of every command. Discovery only supplies
+// addresses; it never decides online/offline.
+const PROBE_EVERY_MS = 30 * 1000;
+const PROBE_TIMEOUT_MS = 1500;
+
+function addressFor(mac) {
+  return (directory.get(mac) || {}).ip || (registry[mac] || {}).ip || null;
+}
+
+// power: true/false from the controller's own status reply; undefined keeps the last known value.
+function setLiveness(mac, online, power) {
+  const prev = (liveness.get(mac) || {}).power ?? null;
+  liveness.set(mac, {
+    online,
+    power: online ? (power === undefined ? prev : power) : null,
+    checkedAt: new Date().toISOString(),
+  });
+}
+
+// Byte 2 of the status reply is power: 0x23 on, 0x24 off (the same codes powerFrame sends).
+const POWER_ON_BYTE = 0x23;
+
+async function probeDevice(mac) {
+  const ip = addressFor(mac);
+  if (!ip) return setLiveness(mac, false);
+  try {
+    const buf = await queryRaw(ip, PROBE_TIMEOUT_MS);
+    setLiveness(mac, true, buf[2] === POWER_ON_BYTE);
+  } catch {
+    setLiveness(mac, false);
+  }
+}
+
+// Probe every controller we know of, in parallel. Anything new that discovery found gets
+// its first check here; until then it shows as offline.
+function probeAll() {
+  const macs = new Set([...Object.keys(registry), ...directory.keys()]);
+  return Promise.allSettled([...macs].map(probeDevice));
+}
+
 // Devices we've sent a colour to, used as a fallback when a live query fails (offline,
 // slow, or mid-command) - updated on every manual colour set and every fade tick.
 const lastSentColor = new Map();
 
 async function queryDeviceColor(mac) {
-  const ip = (live.get(mac) || {}).ip || (registry[mac] || {}).ip;
+  const ip = addressFor(mac);
   if (!ip) return null;
   try {
     const buf = await queryRaw(ip);
     if (buf.length < 9) return null;
+    setLiveness(mac, true, buf[2] === POWER_ON_BYTE);
     const color = { r: buf[6], g: buf[7], b: buf[8] };
     lastSentColor.set(mac, color);
     return color;
@@ -349,7 +398,7 @@ async function queryDeviceColor(mac) {
 }
 
 async function sendToDevice(mac, buf) {
-  const ip = (live.get(mac) || {}).ip || (registry[mac] || {}).ip;
+  const ip = addressFor(mac);
   if (!ip) throw new Error('device not seen yet; run a rescan');
   try {
     await sendRaw(ip, buf);
@@ -358,7 +407,7 @@ async function sendToDevice(mac, buf) {
     const found = await discover();
     const hit = found.get(mac);
     if (!hit) throw firstErr;
-    live.set(mac, { ...hit, lastSeen: new Date().toISOString() });
+    directory.set(mac, { ...hit, lastSeen: new Date().toISOString() });
     if (registry[mac]) {
       registry[mac].ip = hit.ip;
       saveRegistry();
@@ -367,13 +416,18 @@ async function sendToDevice(mac, buf) {
   }
 }
 
-async function applyToTargets(macs, buf) {
+// powerAfter: for a power command, the state it asks for (so the reported state updates at once).
+async function applyToTargets(macs, buf, powerAfter) {
   const results = await Promise.allSettled(macs.map((mac) => enqueue(mac, () => sendToDevice(mac, buf))));
-  return macs.map((mac, i) => ({
-    mac,
-    ok: results[i].status === 'fulfilled',
-    error: results[i].status === 'rejected' ? results[i].reason.message : undefined,
-  }));
+  return macs.map((mac, i) => {
+    const ok = results[i].status === 'fulfilled';
+    setLiveness(mac, ok, powerAfter); // a command's outcome is also a liveness check
+    return {
+      mac,
+      ok,
+      error: results[i].status === 'rejected' ? results[i].reason.message : undefined,
+    };
+  });
 }
 
 // ---- Programs ----------------------------------------------------------------
@@ -448,7 +502,7 @@ function resyncFade(mac) {
 }
 
 function setDeviceProgram(mac, program) {
-  if (!registry[mac]) registry[mac] = { name: null, groups: [], ip: (live.get(mac) || {}).ip || null };
+  if (!registry[mac]) registry[mac] = { name: null, groups: [], ip: addressFor(mac) };
   registry[mac].program = program;
   saveRegistry();
   stopFade(mac); // always restart cleanly, including when switching between two fade presets
@@ -460,18 +514,19 @@ function setDeviceProgram(mac, program) {
 // "owns" this device's current state but the device itself); a group-level action
 // attributes it to that group, including 'all'.
 function setDeviceLastGroup(mac, group) {
-  if (!registry[mac]) registry[mac] = { name: null, groups: [], ip: (live.get(mac) || {}).ip || null };
+  if (!registry[mac]) registry[mac] = { name: null, groups: [], ip: addressFor(mac) };
   registry[mac].lastGroup = group;
 }
 
 // ---- Device list -----------------------------------------------------------
 
 function deviceList() {
-  const macs = new Set([...Object.keys(registry), ...live.keys()]);
+  const macs = new Set([...Object.keys(registry), ...directory.keys()]);
   return [...macs]
     .map((mac) => {
       const reg = registry[mac] || {};
-      const l = live.get(mac) || {};
+      const found = directory.get(mac) || {};
+      const status = liveness.get(mac) || {};
       return {
         mac,
         name: reg.name || `Unassigned ${mac.slice(-6)}`,
@@ -479,10 +534,12 @@ function deviceList() {
         program: reg.program || DEFAULT_PROGRAM,
         lastGroup: reg.lastGroup || null,
         color: lastSentColor.get(mac) || null,
-        ip: l.ip || reg.ip || null,
-        model: l.model || null,
-        online: live.has(mac),
-        lastSeen: l.lastSeen || null,
+        ip: found.ip || reg.ip || null,
+        model: found.model || null,
+        online: status.online === true,
+        power: status.power ?? null, // true = on, false = off, null = not known (offline)
+        checkedAt: status.checkedAt || null,
+        lastSeen: found.lastSeen || null, // last heard from in a discovery scan
         registered: Boolean(registry[mac]),
       };
     })
@@ -586,6 +643,16 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, await deviceListWithLiveColor());
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/power') {
+      // Master on/off for every controller that's reachable right now. Power only: it leaves
+      // group bindings, programs and fade phases exactly as they are (unlike the per-device
+      // and per-group power actions, which also record what owns the device).
+      if (typeof body.on !== 'boolean') throw new HttpError(400, 'on must be true or false');
+      const macs = deviceList().filter((d) => d.online).map((d) => d.mac);
+      for (const mac of macs) lastPowerOn.set(mac, body.on);
+      return json(res, 200, await applyToTargets(macs, powerFrame(body.on), body.on));
+    }
+
     if (resource === 'programs' && !id && req.method === 'GET') {
       return json(res, 200, programList());
     }
@@ -651,21 +718,21 @@ const server = http.createServer(async (req, res) => {
       if (!mac) throw new HttpError(400, 'invalid MAC address');
 
       if (req.method === 'POST' && action === 'power') {
-        if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
+        if (!registry[mac] && !directory.has(mac)) throw new HttpError(404, 'unknown device');
         const on = Boolean(body.on);
         // Set this *before* sending: a fade tick can fire while the power command is still
         // in flight (TCP connect + the 150ms inter-command gap), and if it still sees the
         // old power state it'll send a frame that undoes an "Off" that hasn't landed yet -
         // that's the "takes two clicks" symptom, fixed by closing this race.
         lastPowerOn.set(mac, on);
-        const results = await applyToTargets([mac], powerFrame(on));
+        const results = await applyToTargets([mac], powerFrame(on), on);
         setDeviceLastGroup(mac, null); // a direct device action means no group "owns" this anymore
         saveRegistry();
         return json(res, 200, results);
       }
 
       if (req.method === 'POST' && action === 'color') {
-        if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
+        if (!registry[mac] && !directory.has(mac)) throw new HttpError(404, 'unknown device');
         const r = colorByte(body.r);
         const g = colorByte(body.g);
         const b = colorByte(body.b);
@@ -677,7 +744,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (req.method === 'POST' && action === 'program') {
-        if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
+        if (!registry[mac] && !directory.has(mac)) throw new HttpError(404, 'unknown device');
         if (!isValidProgram(body.program)) throw new HttpError(400, 'unknown program');
         setDeviceProgram(mac, body.program);
         setDeviceLastGroup(mac, null);
@@ -689,7 +756,7 @@ const server = http.createServer(async (req, res) => {
         // Apply one specific group's remembered setting to just this device, and mark it
         // as the one "owning" this device's current state - same recipe as the group's own
         // reapply button, but targeted at a single device instead of every member.
-        if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
+        if (!registry[mac] && !directory.has(mac)) throw new HttpError(404, 'unknown device');
         const group = body.group === ALL_GROUP || groupsList.includes(body.group) ? body.group : null;
         if (!group) throw new HttpError(400, 'unknown group');
         const intent = groupIntentFor(group);
@@ -708,7 +775,7 @@ const server = http.createServer(async (req, res) => {
         // Reset this device's own fade phase (if it's running one) and break any group
         // binding, without touching power state - the device-level equivalent of a
         // group's reapply/sync button, but pointed only at itself.
-        if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
+        if (!registry[mac] && !directory.has(mac)) throw new HttpError(404, 'unknown device');
         resyncFade(mac);
         setDeviceLastGroup(mac, null);
         saveRegistry();
@@ -717,9 +784,9 @@ const server = http.createServer(async (req, res) => {
 
       if (action === 'groups' && sub) {
         if ((req.method === 'POST' || req.method === 'DELETE')) {
-          if (!registry[mac] && !live.has(mac)) throw new HttpError(404, 'unknown device');
+          if (!registry[mac] && !directory.has(mac)) throw new HttpError(404, 'unknown device');
           if (!groupsList.includes(sub)) throw new HttpError(404, 'unknown group');
-          if (!registry[mac]) registry[mac] = { name: null, groups: [], ip: (live.get(mac) || {}).ip || null };
+          if (!registry[mac]) registry[mac] = { name: null, groups: [], ip: addressFor(mac) };
           const groups = new Set(registry[mac].groups || []);
           if (req.method === 'POST') groups.add(sub);
           else groups.delete(sub);
@@ -731,7 +798,7 @@ const server = http.createServer(async (req, res) => {
 
       if (req.method === 'POST' && !action) {
         // Rename a device (registers it if it was unassigned).
-        const current = registry[mac] || { name: null, groups: [], ip: (live.get(mac) || {}).ip || null };
+        const current = registry[mac] || { name: null, groups: [], ip: addressFor(mac) };
         registry[mac] = {
           ...current,
           name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 40) : current.name,
@@ -823,7 +890,7 @@ const server = http.createServer(async (req, res) => {
           setDeviceLastGroup(mac, id); // on/off is an order too - this group now owns these devices
         }
         saveRegistry();
-        const results = await applyToTargets(macs, powerFrame(on));
+        const results = await applyToTargets(macs, powerFrame(on), on);
         if (on) {
           // Powering on via a group should bring its devices to *that group's* current
           // state - otherwise "on" just shows whatever color the hardware last happened to
@@ -878,3 +945,4 @@ refreshDiscovery().catch((err) => console.error('initial discovery failed:', err
 setInterval(() => {
   refreshDiscovery().catch((err) => console.error('discovery failed:', err.message));
 }, DISCOVERY_EVERY_MS);
+setInterval(probeAll, PROBE_EVERY_MS);

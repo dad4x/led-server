@@ -23,6 +23,7 @@ The server must be on the same subnet as the controllers, because discovery uses
 - `GET /api/devices` - list devices (online state, current IP, model, group membership, program, current colour)
 - `POST /api/discover` - rescan now
 - `POST /api/devices/:mac/power` with `{"on": true}` or `{"on": false}`
+- `POST /api/power` with `{"on": true}` or `{"on": false}` - turn every reachable controller on or off. Power only: group bindings, programs and fade phases are left alone (the per-device and per-group power actions do record what owns the device)
 - `POST /api/devices/:mac/color` with `{"r":255,"g":0,"b":0}`
 - `POST /api/devices/:mac` with `{"name":"Desk"}` - rename a device
 - `GET /api/groups` - list group names; always starts with the built-in `all`
