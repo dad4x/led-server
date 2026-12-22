@@ -9,8 +9,8 @@ const dgram = require('dgram');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-// Colour for the fade sweep, shared with the page so a preset's start swatch matches the lights.
-const { fadeColour } = require('./public/fade-colour.js');
+// Colours for the fade and the sweep, shared with the page so a preset's swatches match the lights.
+const { fadeColour, sweepColour, scaleChroma } = require('./public/fade-colour.js');
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -27,20 +27,40 @@ const GAP_BETWEEN_COMMANDS_MS = 150;
 const ALL_GROUP = 'all'; // virtual group matching every registered device; not stored, can't be edited
 const DEFAULT_TITLE = 'LED controllers';
 
-// A device runs one of three kinds of program:
+// A device runs one of four kinds of program:
 //   - 'color' (Color): static, set by its colour picker.
 //   - a colour program: a fixed colour, given to the device once when it's switched to the program.
-//     Warm and Daylight are built in; others are user-made. Picking a colour by hand drops back to Color.
-//   - a fade program: a loop that walks the hue wheel. "Color fade" is the first one; others are user-made.
+//     Warm, White and Daylight are built in with the primary colours; others are user-made. Picking a
+//     colour by hand drops back to Color.
+//   - a Color fade: a loop that walks the hue wheel. "Color fade" is the first one; others are user-made.
+//   - a Color sweep: a loop that blends from a start colour to an end colour and back again.
 const DEFAULT_PROGRAM = 'color';
-// Built-in colour programs. They're listed first in every picker and can't be edited or deleted.
+// Built-in colour presets. They're listed first in every picker and can't be renamed or deleted. The
+// ones marked tunable also take a new colour from the wheel. Every preset can be switched on or off.
 const BUILTIN_COLOUR_PROGRAMS = [
-  { id: 'warm', name: 'Warm', type: 'color', rgb: { r: 255, g: 184, b: 123 } }, // about 3200K
-  { id: 'daylight', name: 'Daylight', type: 'color', rgb: { r: 255, g: 232, b: 213 } }, // about 5200K
+  { id: 'warm', name: 'Warm', type: 'color', rgb: { r: 255, g: 184, b: 123 }, tunable: true }, // about 3200K
+  { id: 'white', name: 'White', type: 'color', rgb: { r: 255, g: 211, b: 175 }, tunable: true }, // about 4200K
+  { id: 'daylight', name: 'Daylight', type: 'color', rgb: { r: 255, g: 232, b: 213 }, tunable: true }, // about 5200K
+  { id: 'red', name: 'Red', type: 'color', rgb: { r: 255, g: 0, b: 0 } },
+  { id: 'green', name: 'Green', type: 'color', rgb: { r: 0, g: 255, b: 0 } },
+  { id: 'blue', name: 'Blue', type: 'color', rgb: { r: 0, g: 0, b: 255 } },
+  { id: 'magenta', name: 'Magenta', type: 'color', rgb: { r: 255, g: 0, b: 255 } },
+  { id: 'cyan', name: 'Cyan', type: 'color', rgb: { r: 0, g: 255, b: 255 } },
+  { id: 'yellow', name: 'Yellow', type: 'color', rgb: { r: 255, g: 255, b: 0 } },
+  { id: 'orange', name: 'Orange', type: 'color', rgb: { r: 255, g: 120, b: 0 } },
+  { id: 'purple', name: 'Purple', type: 'color', rgb: { r: 140, g: 0, b: 255 } },
 ];
-const FADE_SPEED_MIN = 10; // seconds per revolution, fastest allowed
-const FADE_SPEED_MAX = 600; // seconds per revolution, slowest allowed
+// Modifiers on a fade or sweep. Tremolo dims the brightness; chroma (saturation) shifts how coloured
+// the light is. Both use the same three knobs, and a depth of 0 turns a modifier off.
+const MODIFIER_FREQ_MIN = 0.05; // cycles per second
+const MODIFIER_FREQ_MAX = 4;
+const DEFAULT_MODIFIER = { frequency: 1, depth: 0, slope: 0 }; // depth and slope are 0-100
+const FADE_SPEED_MIN = 10; // seconds per revolution (or per sweep cycle), fastest allowed
+const FADE_SPEED_MAX = 600; // seconds per revolution (or per sweep cycle), slowest allowed
 const DEFAULT_FADE_SETTINGS = { startHue: 0, speedSec: 20, brightness: 100, reverse: false };
+// A Color sweep's colours by default: red to blue. Its speed and brightness default as a fade's do.
+const DEFAULT_SWEEP_COLOURS = { startRgb: { r: 255, g: 0, b: 0 }, endRgb: { r: 0, g: 0, b: 255 } };
+const FADE_TYPES = ['colorfade', 'colorsweep']; // programs that run a loop on the device
 
 function clampFadeSettings(raw) {
   const speedSec = Number((raw || {}).speedSec);
@@ -56,39 +76,102 @@ function clampFadeSettings(raw) {
   };
 }
 
-function builtinColour(id) {
-  return BUILTIN_COLOUR_PROGRAMS.find((p) => p.id === id) || null;
+// An {r, g, b} colour from raw input, each channel clamped to 0-255. Missing channels fall back.
+function clampRgb(raw, fallback) {
+  if (!raw || typeof raw !== 'object') return { ...fallback };
+  const byte = (x, d) => (Number.isFinite(Number(x)) ? Math.min(255, Math.max(0, Math.round(Number(x)))) : d);
+  return { r: byte(raw.r, fallback.r), g: byte(raw.g, fallback.g), b: byte(raw.b, fallback.b) };
 }
 
-// The colour a colour program sets (built-in or user-made). null for Color and fade programs.
+// A Color sweep keeps two colours, a speed and a brightness. It has no start hue and no reverse.
+function clampSweepSettings(raw) {
+  const { speedSec, brightness } = clampFadeSettings(raw);
+  return {
+    startRgb: clampRgb((raw || {}).startRgb, DEFAULT_SWEEP_COLOURS.startRgb),
+    endRgb: clampRgb((raw || {}).endRgb, DEFAULT_SWEEP_COLOURS.endRgb),
+    speedSec,
+    brightness,
+  };
+}
+
+// Both modifiers, as fresh objects. Used for new programs and for records saved without them.
+function clampModulation(raw) {
+  const r = raw || {};
+  const modifier = (m) => {
+    const src = m && typeof m === 'object' ? m : {};
+    const f = Number(src.frequency);
+    const d = Number(src.depth);
+    const s = Number(src.slope);
+    return {
+      frequency: Number.isFinite(f) ? Math.min(MODIFIER_FREQ_MAX, Math.max(MODIFIER_FREQ_MIN, f)) : DEFAULT_MODIFIER.frequency,
+      depth: Number.isFinite(d) ? Math.min(100, Math.max(0, Math.round(d))) : DEFAULT_MODIFIER.depth,
+      slope: Number.isFinite(s) ? Math.min(100, Math.max(0, Math.round(s))) : DEFAULT_MODIFIER.slope,
+    };
+  };
+  return { tremolo: modifier(r.tremolo), chroma: modifier(r.chroma) };
+}
+
+// Applies a partial update (any of frequency, depth, slope) to a modifier. Bad values are a 400.
+function patchModifier(current, patch, name) {
+  if (!patch || typeof patch !== 'object') throw new HttpError(400, `${name} must be an object`);
+  const next = { ...current };
+  if (patch.frequency !== undefined) {
+    const f = Number(patch.frequency);
+    if (!Number.isFinite(f) || f < MODIFIER_FREQ_MIN || f > MODIFIER_FREQ_MAX) {
+      throw new HttpError(400, `${name} frequency must be ${MODIFIER_FREQ_MIN}-${MODIFIER_FREQ_MAX} Hz`);
+    }
+    next.frequency = f;
+  }
+  for (const knob of ['depth', 'slope']) {
+    if (patch[knob] === undefined) continue;
+    const v = Number(patch[knob]);
+    if (!Number.isInteger(v) || v < 0 || v > 100) throw new HttpError(400, `${name} ${knob} must be 0-100`);
+    next[knob] = v;
+  }
+  return next;
+}
+
+// The colour a colour preset sets. null for Color and the fades and sweeps.
 function colourProgramRgb(id) {
-  const builtin = builtinColour(id);
-  if (builtin) return builtin.rgb;
   const p = userPrograms.get(id);
   return p && p.type === 'color' ? p.rgb : null;
 }
 
 function isFadeProgram(id) {
   const p = userPrograms.get(id);
-  return Boolean(p && p.type === 'colorfade');
+  return Boolean(p && FADE_TYPES.includes(p.type));
 }
 
 function isValidProgram(id) {
-  return id === DEFAULT_PROGRAM || Boolean(builtinColour(id)) || userPrograms.has(id);
+  return id === DEFAULT_PROGRAM || userPrograms.has(id);
 }
 
-// The picker's order: Warm, Daylight, Color, then the Color fade base and every program added since.
+// One entry in the list the pickers read. Colour presets carry their colour and flags.
+function listItem(id, p) {
+  if (p.type !== 'color') return { id, name: p.name, type: p.type, builtin: Boolean(p.builtin) };
+  return {
+    id,
+    name: p.name,
+    type: p.type,
+    rgb: p.rgb,
+    builtin: Boolean(p.builtin),
+    fixed: Boolean(p.fixed),
+    adjustable: Boolean(p.adjustable),
+    enabled: p.enabled !== false,
+  };
+}
+
+// The picker's order: Color (the device's own picker), then the built-in colour presets in their fixed
+// order, then the admin's own colour presets, fades and sweeps in the order they were added.
 function programList() {
-  return [
-    ...BUILTIN_COLOUR_PROGRAMS.map(({ id, name, type }) => ({ id, name, type })),
-    { id: DEFAULT_PROGRAM, name: 'Color', type: 'color' },
-    ...[...userPrograms].map(([id, p]) => ({ id, name: p.name, type: p.type })),
-  ];
+  const builtins = BUILTIN_COLOUR_PROGRAMS.map((b) => listItem(b.id, userPrograms.get(b.id)));
+  const others = [...userPrograms].filter(([, p]) => !p.builtin).map(([id, p]) => listItem(id, p));
+  return [{ id: DEFAULT_PROGRAM, name: 'Color', type: 'color', builtin: true }, ...builtins, ...others];
 }
 
 // Next free name for a new program: the type's base name, then 2, 3, ... ("Color 2", "Color fade 2").
 function nextProgramName(type) {
-  const base = type === 'color' ? 'Color' : 'Color fade';
+  const base = { color: 'Color', colorfade: 'Color fade', colorsweep: 'Color sweep' }[type];
   const taken = new Set(programList().map((p) => p.name.toLowerCase()));
   if (!taken.has(base.toLowerCase())) return base;
   for (let n = 2; ; n++) {
@@ -108,20 +191,29 @@ function loadProgram(p) {
   if (p.type === 'color') {
     const c = p.rgb || {};
     const byte = (x) => Math.min(255, Math.max(0, Math.round(Number(x) || 0)));
-    return { type: 'color', name, rgb: { r: byte(c.r), g: byte(c.g), b: byte(c.b) } };
+    return {
+      type: 'color',
+      name,
+      rgb: { r: byte(c.r), g: byte(c.g), b: byte(c.b) },
+      enabled: p.enabled !== false,
+      adjustable: p.adjustable !== false,
+    };
   }
-  return { type: 'colorfade', name, ...clampFadeSettings(p) };
+  if (p.type === 'colorsweep') return { type: 'colorsweep', name, ...clampSweepSettings(p), ...clampModulation(p) };
+  return { type: 'colorfade', name, ...clampFadeSettings(p), ...clampModulation(p) };
 }
 
 // Registry (saved to devices.json): { "<MAC>": { name, groups, ip, program }, "__groups__": [...],
-// "__title__": "...", "__fades__": { <id>: { type: 'color', name, rgb } or { type: 'colorfade', name, startHue, speedSec, brightness, reverse } } }
+// "__title__": "...", "__fades__": { <id>: { type: 'color', name, rgb }
+//   or { type: 'colorfade', name, startHue, speedSec, brightness, reverse }
+//   or { type: 'colorsweep', name, startRgb, endRgb, speedSec, brightness } } }
 let registry = {};
 // Defined group names (devices can belong to any number of these).
 let groupsList = [];
 // Page title, shared across everyone viewing the page.
 let pageTitle = DEFAULT_TITLE;
-// Color-fade presets, keyed by a stable id (not the display name, since that can be
-// renamed) - id -> { name, startHue, speedSec, brightness, reverse }.
+// Fade and sweep presets, keyed by a stable id (not the display name, since that can be
+// renamed), plus colour programs - see loadProgram for each type's fields.
 let userPrograms = new Map();
 // What each group was last told to do - its own remembered intent, not read back from any
 // device (a device can be in several groups and the last one to act on it wins, so members
@@ -185,6 +277,22 @@ function loadRegistry() {
     fades = new Map([['colorfade', { type: 'colorfade', name: 'Color fade', ...clampFadeSettings(legacy) }]]);
   }
 
+  // Built-in colour presets are always there. A saved one keeps its colour (once tuned) and its on/off
+  // state; the stock colour applies when nothing was saved. Their names are fixed.
+  for (const b of BUILTIN_COLOUR_PROGRAMS) {
+    const saved = fades.get(b.id);
+    const kept = saved && saved.type === 'color' ? saved : null;
+    fades.set(b.id, {
+      type: 'color',
+      name: b.name,
+      rgb: kept ? kept.rgb : { ...b.rgb },
+      enabled: kept ? kept.enabled !== false : true,
+      builtin: true,
+      fixed: b.tunable !== true,
+      adjustable: b.tunable === true && (kept ? kept.adjustable !== false : true),
+    });
+  }
+
   const groupIntentRaw = raw.__groupIntent__ && typeof raw.__groupIntent__ === 'object' ? raw.__groupIntent__ : {};
   const groupIntent = new Map(
     Object.entries(groupIntentRaw).map(([name, v]) => [
@@ -208,7 +316,7 @@ function loadRegistry() {
     const deviceGroups = Array.isArray(rec.groups) ? rec.groups.slice() : rec.group ? [rec.group] : [];
     for (const g of deviceGroups) if (!groups.includes(g)) groups.push(g);
     const program =
-      rec.program === DEFAULT_PROGRAM || fades.has(rec.program) || builtinColour(rec.program) ? rec.program : DEFAULT_PROGRAM;
+      rec.program === DEFAULT_PROGRAM || fades.has(rec.program) ? rec.program : DEFAULT_PROGRAM;
     const lastGroup = typeof rec.lastGroup === 'string' ? rec.lastGroup : null;
     devices[mac] = { name: rec.name || null, groups: deviceGroups, ip: rec.ip || null, program, lastGroup };
   }
@@ -485,14 +593,20 @@ async function applyToTargets(macs, buf, powerAfter) {
 }
 
 // ---- Programs ----------------------------------------------------------------
-// 'color' is just "do nothing, the picker controls it". Each fade preset runs a loop
-// here that walks the hue wheel and pushes a color frame to the device on a timer.
+// 'color' is just "do nothing, the picker controls it". Each fade preset (Color fade or Color
+// sweep) runs a loop here that moves its position on and pushes a colour frame to the device on
+// a timer.
 
+// How often a loop sends a frame. A preset with a modifier on has to be stepped more finely to
+// follow it, so it ticks faster. That also bounds how fast a modifier can flicker.
 const FADE_TICK_MS = 200;
-// mac -> { timer, hue, busy }: one hue-cycling loop per device running a fade preset.
-// The preset id itself lives in registry[mac].program; settings are re-read from
-// userPrograms every tick, so live edits to speed/brightness/reverse take effect
-// immediately - only startHue is "sticky" (applied at loop start and on sync).
+const MODULATED_TICK_MS = 100;
+// mac -> { timer, pos, tremPhase, chromaPhase, last, busy, stopped }: one loop per device running a
+// fade preset. pos is where the loop
+// is: a hue for Color fade, or a place in its start -> end -> start cycle (0 to 1) for Color sweep.
+// The preset id itself lives in registry[mac].program; settings are re-read from userPrograms
+// every tick, so live edits to speed, brightness, reverse and a sweep's colours take effect
+// immediately - only a Color fade's startHue is "sticky" (applied at loop start and on sync).
 const fadeLoops = new Map();
 // Last power state we commanded, per mac (true/false; absent = never explicitly set,
 // treated as on). A fade's tick checks this before sending a frame: this family of
@@ -500,40 +614,109 @@ const fadeLoops = new Map();
 // running would otherwise silently undo "Off" every 200ms, fighting it indefinitely.
 const lastPowerOn = new Map();
 
+// Where a fade loop starts, and where re-syncing puts it. A Color fade starts at its start hue.
+// A Color sweep starts at the start colour, which is position 0 of its cycle.
+function fadeStartPosition(p) {
+  return p.type === 'colorsweep' ? 0 : p.startHue;
+}
+
+// The position after dtSec seconds. The time that actually passed is used rather than a fixed tick,
+// so a late timer doesn't slow a fade down.
+function advanceFade(p, pos, dtSec) {
+  if (p.type === 'colorsweep') return (pos + dtSec / p.speedSec) % 1;
+  const step = ((360 * dtSec) / p.speedSec) * (p.reverse ? -1 : 1);
+  return (pos + step + 360) % 360;
+}
+
+// The colour at a position, at full brightness and full chroma. Position 0 of a sweep is its start
+// colour, 0.5 is its end colour, and 1 is back at the start.
+function fadeBaseRgb(p, pos) {
+  if (p.type === 'colorsweep') {
+    const t = pos < 0.5 ? pos * 2 : (1 - pos) * 2;
+    return sweepColour(p.startRgb, p.endRgb, t, 1);
+  }
+  return fadeColour(pos, 1);
+}
+
+// A modifier's factor at a point in its cycle, from 1 - depth up to 1. Depth is how far it dims
+// from full: 0 is off, 100 goes all the way to nothing. Slope is the shape: 0 is a smooth sine, which
+// reads as a fade, and 100 is a hard square wave, which reads as a strobe.
+function modulation(mod, phase) {
+  const depth = mod.depth / 100;
+  if (depth === 0) return 1;
+  const x = Math.sin(2 * Math.PI * phase); // -1..1
+  const square = Math.tanh(12 * x) / Math.tanh(12); // steep through 0, so it snaps between the two ends
+  const shape = mod.slope / 100;
+  const shaped = (1 - shape) * x + shape * square; // -1..1
+  return 1 - depth * (1 - (shaped + 1) / 2);
+}
+
+// The colour a loop sends this tick: the base colour with its chroma modulated, then dimmed by the
+// brightness and the tremolo.
+function frameRgb(p, state) {
+  const base = fadeBaseRgb(p, state.pos);
+  const chroma = scaleChroma(base[0], base[1], base[2], modulation(p.chroma, state.chromaPhase));
+  const level = (p.brightness / 100) * modulation(p.tremolo, state.tremPhase);
+  return chroma.map((v) => Math.round(v * level));
+}
+
+// A loop ticks every MODULATED_TICK_MS while a modifier is on, and every FADE_TICK_MS otherwise.
+function tickMs(p) {
+  const modulated = p.tremolo.depth > 0 || p.chroma.depth > 0;
+  return modulated ? MODULATED_TICK_MS : FADE_TICK_MS;
+}
+
 function startFade(mac) {
   if (fadeLoops.has(mac)) return;
   const program = (registry[mac] || {}).program;
   if (!isFadeProgram(program)) return; // Color and colour programs have no loop to run
   const preset = userPrograms.get(program);
-  const state = { hue: preset.startHue, busy: false };
-  state.timer = setInterval(() => {
-    // If the previous frame is still in flight, drop this tick rather than piling up
-    // sends faster than the device can take them.
-    if (state.busy) return;
+  const state = {
+    pos: fadeStartPosition(preset),
+    tremPhase: 0,
+    chromaPhase: 0,
+    last: Date.now(),
+    busy: false,
+    stopped: false,
+    timer: null,
+  };
+  const tick = () => {
+    if (state.stopped) return;
     const p = userPrograms.get(program);
-    if (!p || p.type !== 'colorfade') {
+    if (!isFadeProgram(program)) {
       stopFade(mac); // preset was deleted out from under this loop
       return;
     }
-    const step = ((360 * FADE_TICK_MS) / 1000 / p.speedSec) * (p.reverse ? -1 : 1);
-    state.hue = (state.hue + step + 360) % 360; // phase keeps advancing even while paused
-    if (lastPowerOn.get(mac) === false) return; // we turned it off; don't fight that
-    const [r, g, b] = fadeColour(state.hue, p.brightness / 100);
-    state.busy = true;
-    sendToDevice(mac, colorFrame(r, g, b))
-      .then(() => lastSentColor.set(mac, { r, g, b }))
-      .catch(() => {})
-      .finally(() => {
-        state.busy = false;
-      });
-  }, FADE_TICK_MS);
+    const now = Date.now();
+    const dt = Math.min(0.5, (now - state.last) / 1000);
+    state.last = now;
+    // The phases keep advancing while the device is paused, so it resumes where it would be.
+    state.pos = advanceFade(p, state.pos, dt);
+    state.tremPhase = (state.tremPhase + dt * p.tremolo.frequency) % 1;
+    state.chromaPhase = (state.chromaPhase + dt * p.chroma.frequency) % 1;
+    // If the previous frame is still in flight, this tick is dropped rather than piling up
+    // sends faster than the device can take them.
+    if (lastPowerOn.get(mac) !== false && !state.busy) {
+      const [r, g, b] = frameRgb(p, state);
+      state.busy = true;
+      sendToDevice(mac, colorFrame(r, g, b))
+        .then(() => lastSentColor.set(mac, { r, g, b }))
+        .catch(() => {})
+        .finally(() => {
+          state.busy = false;
+        });
+    }
+    state.timer = setTimeout(tick, tickMs(p));
+  };
   fadeLoops.set(mac, state);
+  state.timer = setTimeout(tick, tickMs(preset));
 }
 
 function stopFade(mac) {
   const state = fadeLoops.get(mac);
   if (!state) return;
-  clearInterval(state.timer);
+  state.stopped = true;
+  clearTimeout(state.timer);
   fadeLoops.delete(mac);
 }
 
@@ -543,8 +726,13 @@ function resyncFade(mac) {
   if (!isFadeProgram(program)) return;
   const preset = userPrograms.get(program);
   const state = fadeLoops.get(mac);
-  if (state) state.hue = preset.startHue;
-  else startFade(mac);
+  if (state) {
+    state.pos = fadeStartPosition(preset);
+    state.tremPhase = 0;
+    state.chromaPhase = 0;
+  } else {
+    startFade(mac);
+  }
 }
 
 // Puts devices on a program. A fade starts its loop. A colour program sends its colour once, and the
@@ -658,6 +846,26 @@ function colorByte(v) {
   return n;
 }
 
+// Validators shared by the fade and sweep updates. Each returns the cleaned value or throws a 400.
+function checkSpeed(v) {
+  const s = Number(v);
+  if (!Number.isFinite(s) || s < FADE_SPEED_MIN || s > FADE_SPEED_MAX) {
+    throw new HttpError(400, `speedSec must be ${FADE_SPEED_MIN}-${FADE_SPEED_MAX}`);
+  }
+  return s;
+}
+
+function checkBrightness(v) {
+  const b = Number(v);
+  if (!Number.isInteger(b) || b < 0 || b > 100) throw new HttpError(400, 'brightness must be 0-100');
+  return b;
+}
+
+function parseRgb(v, field) {
+  if (!v || typeof v !== 'object') throw new HttpError(400, `${field} must be {r, g, b}`);
+  return { r: colorByte(v.r), g: colorByte(v.g), b: colorByte(v.b) };
+}
+
 class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -699,6 +907,22 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/restart') {
+      json(res, 200, { restarting: true });
+      setTimeout(() => {
+        const { spawn } = require('child_process');
+        const child = spawn(
+          'systemd-run',
+          ['--user', '--quiet', '--timer-property=AccuracySec=100ms', '--on-active=1',
+            'systemctl', '--user', 'restart', 'led-server.service'],
+          { stdio: 'ignore', detached: true }
+        );
+        child.on('error', (err) => console.error('restart could not be scheduled:', err.message));
+        child.unref();
+      }, 300);
+      return;
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/discover') {
       await refreshDiscovery();
       return json(res, 200, await deviceListWithLiveColor());
@@ -721,16 +945,21 @@ const server = http.createServer(async (req, res) => {
     if (resource === 'fades' && !id) {
       if (req.method === 'GET') return json(res, 200, listFades());
       if (req.method === 'POST') {
-        // A new program is a fade or a colour. Its name is generated unless one is given.
+        // A new program is a fade, a sweep or a colour. Its name is generated unless one is given.
         const type = body.type === undefined ? 'colorfade' : body.type;
-        if (type !== 'colorfade' && type !== 'color') throw new HttpError(400, 'type must be color or colorfade');
+        if (!['color', 'colorfade', 'colorsweep'].includes(type)) {
+          throw new HttpError(400, 'type must be color, colorfade or colorsweep');
+        }
         const name = body.name === undefined ? nextProgramName(type) : validFadeName(body.name);
         if (!name) throw new HttpError(400, 'invalid preset name');
         const fid = newFadeId();
-        userPrograms.set(
-          fid,
-          type === 'color' ? { type, name, rgb: { r: 255, g: 255, b: 255 } } : { type, name, ...DEFAULT_FADE_SETTINGS }
-        );
+        const fresh =
+          type === 'color'
+            ? { type, name, rgb: { r: 255, g: 255, b: 255 }, adjustable: true }
+            : type === 'colorsweep'
+              ? { type, name, ...clampSweepSettings({}), ...clampModulation({}) }
+              : { type, name, ...DEFAULT_FADE_SETTINGS, ...clampModulation({}) };
+        userPrograms.set(fid, fresh);
         saveRegistry();
         return json(res, 200, listFades());
       }
@@ -741,6 +970,7 @@ const server = http.createServer(async (req, res) => {
       if (!preset) throw new HttpError(404, 'unknown fade preset');
 
       if (req.method === 'DELETE') {
+        if (preset.builtin) throw new HttpError(400, 'built-in presets cannot be deleted');
         userPrograms.delete(id);
         for (const mac of Object.keys(registry)) {
           if (registry[mac].program === id) setDeviceProgram(mac, DEFAULT_PROGRAM);
@@ -750,19 +980,33 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (req.method === 'POST' && preset.type === 'color') {
-        // A colour program takes a name and a colour. Fade settings don't apply to it.
-        if (['startHue', 'speedSec', 'brightness', 'reverse'].some((k) => body[k] !== undefined)) {
-          throw new HttpError(400, 'fade settings do not apply to a colour program');
+        // A colour preset takes a name, a colour and an on/off flag. Fade settings don't apply to it.
+        // Built-in presets keep their name. A colour changes only while the preset is adjustable, and the
+        // primaries never change.
+        if (['startHue', 'speedSec', 'brightness', 'reverse', 'tremolo', 'chroma'].some((k) => body[k] !== undefined)) {
+          throw new HttpError(400, 'fade settings and modifiers do not apply to a colour program');
         }
         const next = { ...preset };
         if (body.name !== undefined) {
+          if (preset.builtin) throw new HttpError(400, 'built-in presets cannot be renamed');
           const name = validFadeName(body.name);
           if (!name) throw new HttpError(400, 'invalid preset name');
           next.name = name;
         }
         if (body.rgb !== undefined) {
+          if (preset.fixed) throw new HttpError(400, 'this built-in preset has a fixed colour');
+          if (!preset.adjustable) throw new HttpError(400, 'this preset is not adjustable');
           if (!body.rgb || typeof body.rgb !== 'object') throw new HttpError(400, 'rgb must be {r, g, b}');
           next.rgb = { r: colorByte(body.rgb.r), g: colorByte(body.rgb.g), b: colorByte(body.rgb.b) };
+        }
+        if (body.enabled !== undefined) {
+          if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false');
+          next.enabled = body.enabled;
+        }
+        if (body.adjustable !== undefined) {
+          if (preset.fixed) throw new HttpError(400, 'this built-in preset has a fixed colour');
+          if (typeof body.adjustable !== 'boolean') throw new HttpError(400, 'adjustable must be true or false');
+          next.adjustable = body.adjustable;
         }
         userPrograms.set(id, next);
         saveRegistry();
@@ -772,6 +1016,29 @@ const server = http.createServer(async (req, res) => {
           const results = await applyToTargets(macs, colorFrame(next.rgb.r, next.rgb.g, next.rgb.b));
           for (const r of results) if (r.ok) lastSentColor.set(r.mac, next.rgb);
         }
+        return json(res, 200, { id, ...next });
+      }
+
+      if (req.method === 'POST' && preset.type === 'colorsweep') {
+        // A colour sweep takes a name, two colours, a speed and a brightness. Its colours apply
+        // live to every device running it, like its speed and brightness do.
+        if (['startHue', 'reverse'].some((k) => body[k] !== undefined)) {
+          throw new HttpError(400, 'start hue and reverse do not apply to a colour sweep');
+        }
+        const next = { ...preset };
+        if (body.name !== undefined) {
+          const name = validFadeName(body.name);
+          if (!name) throw new HttpError(400, 'invalid preset name');
+          next.name = name;
+        }
+        if (body.startRgb !== undefined) next.startRgb = parseRgb(body.startRgb, 'startRgb');
+        if (body.endRgb !== undefined) next.endRgb = parseRgb(body.endRgb, 'endRgb');
+        if (body.speedSec !== undefined) next.speedSec = checkSpeed(body.speedSec);
+        if (body.brightness !== undefined) next.brightness = checkBrightness(body.brightness);
+        if (body.tremolo !== undefined) next.tremolo = patchModifier(next.tremolo, body.tremolo, 'tremolo');
+        if (body.chroma !== undefined) next.chroma = patchModifier(next.chroma, body.chroma, 'chroma');
+        userPrograms.set(id, next);
+        saveRegistry();
         return json(res, 200, { id, ...next });
       }
 
@@ -787,23 +1054,31 @@ const server = http.createServer(async (req, res) => {
           if (!Number.isFinite(h) || h < 0 || h >= 360) throw new HttpError(400, 'startHue must be 0-359');
           next.startHue = h;
         }
-        if (body.speedSec !== undefined) {
-          const s = Number(body.speedSec);
-          if (!Number.isFinite(s) || s < FADE_SPEED_MIN || s > FADE_SPEED_MAX) {
-            throw new HttpError(400, `speedSec must be ${FADE_SPEED_MIN}-${FADE_SPEED_MAX}`);
-          }
-          next.speedSec = s;
-        }
-        if (body.brightness !== undefined) {
-          const b = Number(body.brightness);
-          if (!Number.isInteger(b) || b < 0 || b > 100) throw new HttpError(400, 'brightness must be 0-100');
-          next.brightness = b;
-        }
+        if (body.speedSec !== undefined) next.speedSec = checkSpeed(body.speedSec);
+        if (body.brightness !== undefined) next.brightness = checkBrightness(body.brightness);
         if (body.reverse !== undefined) next.reverse = Boolean(body.reverse);
+        if (body.tremolo !== undefined) next.tremolo = patchModifier(next.tremolo, body.tremolo, 'tremolo');
+        if (body.chroma !== undefined) next.chroma = patchModifier(next.chroma, body.chroma, 'chroma');
         userPrograms.set(id, next);
         saveRegistry();
         return json(res, 200, { id, ...next });
       }
+    }
+
+    if (resource === 'fades' && id && action === 'reload' && req.method === 'POST') {
+      // The ↻ on a program: applies it again to the reachable devices running it. A colour preset resends
+      // its colour to the ones that are on; a fade or sweep starts over from its beginning.
+      const preset = userPrograms.get(id);
+      if (!preset) throw new HttpError(404, 'unknown program');
+      const macs = deviceList().filter((d) => d.online && d.program === id).map((d) => d.mac);
+      if (preset.type === 'color') {
+        const onMacs = macs.filter((mac) => lastPowerOn.get(mac) !== false);
+        const results = await applyToTargets(onMacs, colorFrame(preset.rgb.r, preset.rgb.g, preset.rgb.b));
+        for (const r of results) if (r.ok) lastSentColor.set(r.mac, preset.rgb);
+        return json(res, 200, results);
+      }
+      for (const mac of macs) resyncFade(mac);
+      return json(res, 200, macs.map((mac) => ({ mac, ok: true })));
     }
 
     if (resource === 'fades' && id && action === 'power' && req.method === 'POST') {

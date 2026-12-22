@@ -73,21 +73,47 @@
     return colourAt(LIGHTNESS, chroma, hueDeg, brightness);
   }
 
-  // The OKLCh hue (whole degrees, 0-359) of an sRGB colour: the inverse of fadeColour's hue.
-  // A grey has no hue, so it maps to 0.
-  function hueOfColour(r, g, b) {
+  // sRGB bytes [r, g, b] -> OKLab [L, a, b]: the inverse of oklabToLinear, for colours given as RGB.
+  function rgbToOklab(r, g, b) {
     const lr = decode(r / 255);
     const lg = decode(g / 255);
     const lb = decode(b / 255);
     const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
     const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
     const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
-    const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
-    const bb = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+    return [
+      0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+      1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+      0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+    ];
+  }
+
+  // The OKLCh hue (whole degrees, 0-359) of an sRGB colour: the inverse of fadeColour's hue.
+  // A grey has no hue, so it maps to 0.
+  function hueOfColour(r, g, b) {
+    const [, a, bb] = rgbToOklab(r, g, b);
     if (Math.hypot(a, bb) < 0.01) return 0;
     const deg = (Math.atan2(bb, a) * 180) / Math.PI;
     return Math.round((deg + 360) % 360) % 360;
   }
 
-  return { fadeColour, colourAt, hueOfColour, maxChroma, LIGHTNESS, CHROMA_CAP };
+  // sRGB bytes [r, g, b] for a point on a Color sweep: t = 0 is startRgb, t = 1 is endRgb, scaled
+  // by brightness (0..1). The blend is done in OKLab, the same perceptual space the fade uses, so
+  // equal steps look like equal changes of colour and the middle doesn't dip to the muddy tone an
+  // RGB blend gives. Anything the blend pushes outside sRGB is clamped back in by encode().
+  function sweepColour(startRgb, endRgb, t, brightness = 1) {
+    const a = rgbToOklab(startRgb.r, startRgb.g, startRgb.b);
+    const b = rgbToOklab(endRgb.r, endRgb.g, endRgb.b);
+    const at = (i) => a[i] + (b[i] - a[i]) * t;
+    return oklabToLinear(at(0), at(1), at(2)).map((v) => Math.round(encode(v) * 255 * brightness));
+  }
+
+  // sRGB bytes [r, g, b] with its colourfulness (chroma) scaled by s, 0..1: lightness and hue are kept,
+  // and s = 0 is the grey of the same lightness. Scaling in OKLab keeps the hue steady as it changes.
+  function scaleChroma(r, g, b, s) {
+    const [L, a, bb] = rgbToOklab(r, g, b);
+    return oklabToLinear(L, a * s, bb * s).map((v) => Math.round(encode(v) * 255));
+  }
+
+  return { fadeColour, colourAt, hueOfColour, rgbToOklab, sweepColour, scaleChroma, maxChroma, LIGHTNESS, CHROMA_CAP };
 });

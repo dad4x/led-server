@@ -33,16 +33,18 @@ The server must be on the same subnet as the controllers, because discovery uses
 - `DELETE /api/groups/:group` - delete a group (removes it from every device's membership); `all` can't be deleted
 - `POST /api/devices/:mac/groups/:group` / `DELETE /api/devices/:mac/groups/:group` - add/remove a device from a group (a device can belong to several groups)
 - `POST /api/groups/:group/power` and `/color` - `all` targets every registered device regardless of membership
-- `GET /api/programs` - list the programs in picker order (`id`, `name`, `type`): `warm` and `daylight` (built-in colour programs), `color`, then every user-made program. `type` is `color` (a fixed colour) or `colorfade`
-- `POST /api/devices/:mac/program` and `POST /api/groups/:group/program` with `{"program":"<id>"}` - switch what a device (or every device in a group) is running; `<id>` is any id from `/api/programs`. A colour program (`warm`, `daylight`, or one you made) sends its colour once and the device then holds it; picking a colour by hand switches back to `color`
+- `GET /api/programs` - list the programs in picker order (`id`, `name`, `type`, `enabled`): `color` first, then the built-in colour presets (`warm`, `white`, `daylight`, then the primaries `red`, `green`, `blue`, `magenta`, `cyan`, `yellow`, `orange`, `purple`), then the admin's own colour presets, fades and sweeps. `type` is `color` (a fixed colour), `colorfade` or `colorsweep`. Colour presets also carry `rgb`, `builtin` (true for the built-in ones), `fixed` (true for the primaries) and `adjustable` (whether the colour can be changed from the wheel) and `enabled`; a preset with `enabled: false` is left out of the dropdown
+- `POST /api/devices/:mac/program` and `POST /api/groups/:group/program` with `{"program":"<id>"}` - switch what a device (or every device in a group) is running; `<id>` is any id from `/api/programs`. A colour program (`warm`, `white`, `daylight`, or one you made) sends its colour once and the device then holds it; picking a colour by hand switches back to `color`
 - `POST /api/groups/:group/sync` - jump every member currently running a fade back to that fade's configured start point
 - `GET /api/group-intent` - every group's remembered program/color (what it was last told to do, shared across all browsers)
 - `POST /api/devices/:mac/rebind` with `{"group":"garage"}` - apply one group's remembered program/color to just this device, and mark it as the group "owning" this device's state
 - `POST /api/devices/:mac/sync` - reset this device's own fade phase (if running one) and break its group binding, without touching power state
-- `GET /api/fades` - list user-made programs: `colorfade` programs (`id, type, name, startHue, speedSec, brightness, reverse`) and `color` programs (`id, type, name, rgb`)
-- `POST /api/fades` with `{"type":"colorfade"|"color"}` - create a program. `name` is optional: when omitted the server generates one ("Color 2", "Color fade 2"). Fades start with the defaults (hue 0, 5s/rev, 100% brightness, not reversed); colour programs start white
-- `POST /api/fades/:id` - update a program. A fade takes any of `{name, startHue, speedSec, brightness, reverse}`; `startHue` (0-359) only takes effect for devices newly switched onto it or synced, not devices already fading. A colour program takes `{name, rgb:{r,g,b}}` and pushes the new colour to every online device running it
-- `DELETE /api/fades/:id` - delete a preset; any device running it switches back to `color`
+- `GET /api/fades` - list user-made programs: `colorfade` programs (`id, type, name, startHue, speedSec, brightness, reverse, tremolo, chroma`), `colorsweep` programs (`id, type, name, startRgb, endRgb, speedSec, brightness, tremolo, chroma`) and `color` presets (`id, type, name, rgb`). `tremolo` and `chroma` are each `{frequency, depth, slope}`
+- `POST /api/fades` with `{"type":"colorfade"|"colorsweep"|"color"}` - create a program. `name` is optional: when omitted the server generates one ("Color 2", "Color fade 2", "Color sweep 2"). Fades start with the defaults (hue 0, 20s/rev, 100% brightness, not reversed); sweeps start red to blue, 20s, 100%; both start with tremolo and chroma off. Colour presets start white
+- `POST /api/fades/:id` - update a program. A fade takes any of `{name, startHue, speedSec, brightness, reverse, tremolo, chroma}`; `startHue` (0-359) only takes effect for devices newly switched onto it or synced, not devices already fading. A sweep takes any of `{name, startRgb:{r,g,b}, endRgb:{r,g,b}, speedSec, brightness, tremolo, chroma}` (`startHue` and `reverse` are refused), and its colours apply live to devices running it. `tremolo` and `chroma` take any of `{frequency (0.05-4 Hz), depth (0-100), slope (0-100)}` and merge into the current values, so `{"tremolo":{"depth":50}}` changes only the depth. A colour preset takes `{name, rgb:{r,g,b}, enabled, adjustable}`. `rgb` pushes the new colour to every online device running it; `enabled` (true or false) decides whether it's offered in the dropdown. It refuses fade settings and modifiers. Built-in presets can't be renamed. `rgb` needs `adjustable` to be true, and the primaries (`fixed`) never change
+- `DELETE /api/fades/:id` - delete a user-made program or preset; any device running it switches back to `color`. The built-in presets can't be deleted (400)
+- `POST /api/fades/:id/reload` - the ↻ on each program: applies it again to the reachable devices running it. A colour preset resends its colour to those that are on; a fade or sweep starts over from its beginning. Unknown ids get 404
+- `POST /api/restart` - restarts the server (the admin's **Server Restart** button). The reply goes out first, then a transient systemd user timer runs `systemctl --user restart led-server.service`
 
 Send the token as `Authorization: Bearer <token>` when `LED_TOKEN` is set.
 
@@ -55,12 +57,25 @@ household; don't rely on it if people outside the family have the token.
 
 ### Programs
 
-Each device runs one program: `color` (static, controlled by its color picker) or one of
-the named fade presets in the Programs section (above Devices). Anyone can create presets
-(admin-gated `+`/rename/delete in the UI, same as groups) and tweak an existing preset's
-sliders - those are operational, not structural, so they're open to everyone like on/off/color.
+The dropdown on each device and group lists **Color** (the device's own picker), then two groups:
+**Presets** (colour presets) and **Programs** (fades and sweeps).
 
-Each preset has:
+The page has four sections, in order: **Groups** (always shown, even when the page is collapsed),
+**Effects** (the fades and sweeps), **Presets** (the colour presets) and **Devices**. Each one folds
+with its own ▾ button, and the choice is remembered in the browser.
+
+The **Presets** section holds the built-in colour presets and any the admin adds. A program is either a **Color fade** (loops around the hue wheel) or a **Color sweep**
+(blends between two colours). Adding presets and programs, and renaming or deleting the
+ones the admin made, is admin-gated (`+`/rename/delete, same as groups). Anyone can tweak an
+existing program's sliders - those are operational, not structural, so they're open to everyone like on/off/color.
+
+Built-in presets are `warm` (about 3200K), `white` (about 4200K) and `daylight` (about 5200K), which
+take a new colour from the wheel, and the primaries `red`, `green`, `blue`, `magenta`, `cyan`, `yellow`,
+`orange` (255, 120, 0) and `purple` (140, 0, 255), which are fixed. Every preset has an admin-only
+**In picker** checkbox: switched off, it's left out of the dropdown, though a device already on it
+still shows it. Every preset except the primaries has an admin-only **Adjustable** tick, which turns its wheel on or off. Every program has a ↻ that reloads it on the devices running it.
+
+Each Color fade preset has:
 - **Start** - a color picker (with its hue shown as degrees alongside it); the hue is where
   the rotation begins. Shown at full saturation/brightness so the wheel position reads
   clearly regardless of the preset's own brightness setting. Only applied when a device is
@@ -72,9 +87,37 @@ Each preset has:
 - **Reverse** - rotates the hue backwards. Two presets with opposite Reverse settings (and
   different Start points) can be used to make two zones chase in opposite directions.
 
+A Color sweep preset has:
+- **Start** and **End** - two colour pickers (the same wheel as a device's). The sweep runs from
+  Start to End and back, through the colours in between. The blend is done in OKLab, the same
+  perceptual space the fade uses, so the steps look even. Start and End apply live to every
+  device running it, without restarting its cycle.
+- **Speed** - seconds per cycle (Start to End and back to Start), 10 (fast) to 600 (slow).
+  Applies live.
+- **Brightness** - applies live, same as Speed.
+- No Reverse: a sweep always starts at Start and moves toward End.
+- A device running a sweep starts at Start when it's first switched on, or on sync.
+
+Both fades and sweeps take two **modifiers**, under a collapsed "Modifiers" section on the card.
+Each has the same three knobs:
+- **Frequency** - cycles per second, 0.05 to 4 Hz.
+- **Depth** - how far the modifier pulls the output from full, 0 to 100%. 0 is off.
+- **Slope** - the shape, 0 to 100%. 0 is a smooth sine, which reads as a fade. 100 is a hard square
+  wave, which reads as a strobe. Depth and slope together set whether it's a fade or a near-strobe.
+
+The two modifiers are:
+- **Tremolo** - modulates brightness. Depth 100 at slope 0 breathes from off to full. Depth 100
+  at slope 100 flashes on and off.
+- **Chroma** - modulates saturation (how coloured the light is), keeping lightness and hue. Depth
+  100 takes the colour down to the grey of the same lightness and back.
+
+A loop sends one frame per tick. Its tick is 200 ms normally and 100 ms while a modifier is on, so
+a modifier is sampled only 10 times a second, so above about 2 Hz a strobe gets coarse. With several devices on
+modulated programs, each sends about 10 frames a second, one TCP connection per frame.
+
 Multiple devices/groups can run different presets at once, each independently paced -
 useful for e.g. a porch fade and a walkway fade offset 180° apart. A device's color picker
-is disabled while it's running any fade preset, since the fade is what's driving the color.
+is disabled while it's running any fade or sweep preset, since the preset is what's driving the color.
 
 A fade's loop keeps ticking even after the device is turned off - these controllers turn
 themselves back on upon receiving *any* color command, so a fade that kept sending frames

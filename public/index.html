@@ -58,12 +58,21 @@
   button.power:not(.lit) { background: color-mix(in srgb, var(--lit, #fff) 30%, #222); color: #aaa; box-shadow: none; }
   button.power:disabled { opacity: .35; }
   /* Admin mode adds a column for the remove button on device rows; other modes don't reserve it. */
-  .control-row.admin { grid-template-columns: minmax(0, 1fr) 44px 115px 40px 24px 24px; }
   /* A preset's Start row has its own columns: label, swatch, degrees, then Reverse right beside
      them. The preset's power button is pinned to the far right, in the same spot as the swatch on
      group and device rows (the trailing 24px track matches their delete/rename slot), so the
      colours line up down the page. The degrees column has a fixed width so Reverse doesn't
      shift when the number changes length. */
+  /* The program dropdown column is wide enough for "Magenta sweep" without truncating. */
+  .control-row.program-row { grid-template-columns: minmax(0, 1fr) 44px 150px 40px 24px; }
+  .control-row.program-row.admin { grid-template-columns: minmax(0, 1fr) 44px 150px 40px 24px 24px; }
+  /* On a phone that column would squeeze the name to a few pixels, so the name takes a line of its own
+     and the power, dropdown and buttons share the row below it. */
+  @media (max-width: 480px) {
+    .control-row.program-row { grid-template-columns: 44px minmax(0, 1fr) 40px 24px; }
+    .control-row.program-row.admin { grid-template-columns: 44px minmax(0, 1fr) 40px 24px 24px; }
+    .control-row.program-row > :first-child { grid-column: 1 / -1; }
+  }
   .control-row.start-row { grid-template-columns: 52px 48px 44px auto minmax(0, 1fr) 40px 24px; }
   /* The start hue: a wheel with 0° at the top, running clockwise. */
   .control-row.start-row > .hue-wheel { width: 48px; height: 48px; border-radius: 50%; position: relative; touch-action: none; cursor: pointer; box-shadow: 0 0 0 2px #333; }
@@ -76,6 +85,19 @@
   .control-row.start-row > * { width: auto; }
   .control-row.start-row > button.power { grid-column: 6; width: 40px; }
   .control-row.start-row .slider-value { text-align: left; }
+  /* A Color sweep's Start and End rows: label, colour swatch, then the power button at the far right
+     of the Start row. Same column widths as the start row, so the swatches line up under each other. */
+  .control-row.colour-row { grid-template-columns: 52px 48px minmax(0, 1fr) 40px; }
+  .control-row.colour-row > * { width: auto; }
+  .control-row.colour-row > button.swatch { width: 48px; }
+  .control-row.colour-row > button.power { grid-column: 4; width: 40px; }
+  /* A built-in preset's colour shows but can't be picked, so its swatch has no pointer. */
+  button.swatch.fixed { cursor: default; }
+  .section-head h3 { font-size: .9rem; color: #aaa; margin: 0; font-weight: 600; }
+  /* Modifiers sit under the card's own controls, collapsed until opened. */
+  details.modifiers { margin-top: 8px; }
+  details.modifiers summary { color: #aaa; font-size: .85rem; cursor: pointer; }
+  .modifier-head { color: #888; font-size: .8rem; margin-top: 8px; }
   /* First tap arms a removal (the button turns red); a second tap on the same device removes it. */
   button.icon.danger.armed { background: #c62828; color: #fff; border-radius: 6px; }
   button.ghost { background: none; color: #888; padding: 4px 8px; font-size: .85rem; }
@@ -84,9 +106,15 @@
   /* Title-bar controls: big enough to hit easily, with clear space between them. */
   #masterPower { width: 48px; height: 44px; }
   button.expand { width: 48px; height: 44px; padding: 0; margin-left: 12px; display: flex; align-items: center; justify-content: center; background: #2a2a2a; color: #ccc; font-size: 1.6rem; line-height: 1; border-radius: 8px; transition: transform .15s; }
-  button.expand[aria-expanded="true"] { transform: rotate(180deg); }
+  button.expand[aria-expanded="false"] { transform: rotate(-90deg); }
   .section-head { display: flex; align-items: center; justify-content: space-between; margin: 20px 0 8px; }
   .section-head h2 { margin: 0; }
+  .section-tools { display: flex; align-items: center; gap: 10px; }
+  button.section-toggle { font-size: 1.1rem; line-height: 1; transition: transform .15s; }
+  button.section-toggle[aria-expanded="false"] { transform: rotate(-90deg); }
+  button.icon.reload { font-size: 1.3rem; }
+  .chip[hidden] { display: none; }
+  .card.disabled { opacity: .5; }
   /* lines the + up with the − inside the group cards below, which sit 12px in from the card edge */
   #addGroupBtn { margin-right: 12px; }
   /* visibility (not display) so admin-only controls keep their layout space when hidden,
@@ -133,30 +161,53 @@
 <div id="serverState" class="notice" hidden>Can't reach the LED server. Retrying...</div>
 <div id="notice" class="notice" role="status" hidden></div>
 
-<div id="details" hidden>
 <div class="section-head">
   <h2>Groups</h2>
-  <button class="icon" id="addGroupBtn" hidden>+</button>
+  <span class="section-tools">
+    <button class="icon" id="addGroupBtn" hidden>+</button>
+    <button class="icon section-toggle" data-section="groups" aria-expanded="true">▾</button>
+  </span>
 </div>
-<div id="groups"></div>
+<div class="section-body" data-section-body="groups"><div id="groups"></div></div>
 
+<div id="details" hidden>
 <div class="section-head">
-  <h2>Programs</h2>
-  <button class="icon" id="addFadeBtn" hidden>+</button>
+  <h2>Effects</h2>
+  <span class="section-tools">
+    <button class="icon" id="addFadeBtn" hidden>+</button>
+    <button class="icon section-toggle" data-section="effects" aria-expanded="true">▾</button>
+  </span>
 </div>
+<div class="section-body" data-section-body="effects">
 <div class="row" id="addProgramChoice" hidden>
   <span class="slider-label">New program:</span>
-  <button data-type="color">Color</button>
   <button data-type="colorfade">Color fade</button>
+  <button data-type="colorsweep">Color sweep</button>
   <button data-type="cancel">Cancel</button>
 </div>
 <div id="fades"></div>
+</div>
 
-<h2>Devices</h2>
-<div id="devices"></div>
+<div class="section-head">
+  <h2>Presets</h2>
+  <span class="section-tools">
+    <button class="icon" id="addPresetBtn" hidden>+</button>
+    <button class="icon section-toggle" data-section="presets" aria-expanded="true">▾</button>
+  </span>
+</div>
+<div class="section-body" data-section-body="presets"><div id="presets"></div></div>
+
+<div class="section-head">
+  <h2>Devices</h2>
+  <span class="section-tools">
+    <button class="icon section-toggle" data-section="devices" aria-expanded="true">▾</button>
+  </span>
+</div>
+<div class="section-body" data-section-body="devices"><div id="devices"></div></div>
 
 <div class="row bottombar">
   <button id="rescan">Find Controllers</button>
+  <button id="serverRestart" hidden>Server Restart</button>
   <label class="switch-wrap">
     Admin
     <span class="switch"><input type="checkbox" id="adminToggle"><span class="slider"></span></span>
@@ -197,14 +248,24 @@ function relativeLuminance({ r, g, b }) {
   };
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 }
+// The power icon is black on a bright colour and white on a dark one. It turns black above
+// ICON_BLACK_ABOVE and back to white below it. Inside the band of ICON_BAND either side, it keeps what
+// it had, so a colour that animates around the threshold (a sweep or fade) doesn't flicker. 0.5 keeps
+// the white icon on the Green sweep's whole range (about 0.31-0.41 at its live brightness).
+const ICON_BLACK_ABOVE = 0.5;
+const ICON_BAND = 0.05;
+
 function setPowerLit(btn, on, rgb) {
   btn.classList.toggle('lit', on);
   // The button always shows the current colour; "lit" (full colour, glow) is only the on state.
   // No colour known yet: fall back to white, which is what the colour picker shows in that case.
   const c = rgb || { r: 255, g: 255, b: 255 };
   btn.style.setProperty('--lit', `rgb(${c.r}, ${c.g}, ${c.b})`);
-  // 0.18 is where black text and white text give the same contrast.
-  btn.style.setProperty('--icon', relativeLuminance(c) > 0.18 ? '#000' : '#fff');
+  const lum = relativeLuminance(c);
+  const wasBlack = btn.dataset.iconBlack === '1';
+  const black = wasBlack ? lum > ICON_BLACK_ABOVE - ICON_BAND : lum > ICON_BLACK_ABOVE + ICON_BAND;
+  btn.dataset.iconBlack = black ? '1' : '0';
+  btn.style.setProperty('--icon', black ? '#000' : '#fff');
   // Hovering the button shows the colour it's displaying.
   btn.title = rgbText(c);
 }
@@ -331,6 +392,20 @@ function renderTitle() {
   toggle.setAttribute('aria-label', expanded ? 'Hide details' : 'Show details');
 }
 
+// Each section (Groups, Effects, Presets, Devices) folds on its own. All start open; the choice is
+// remembered in this browser.
+function setSectionOpen(btn, open) {
+  document.querySelector(`[data-section-body="${btn.dataset.section}"]`).hidden = !open;
+  btn.setAttribute('aria-expanded', String(open));
+  const name = btn.closest('.section-head').querySelector('h2').textContent;
+  btn.setAttribute('aria-label', (open ? 'Collapse ' : 'Expand ') + name);
+  localStorage.setItem('section.' + btn.dataset.section, open ? '1' : '0');
+}
+for (const btn of document.querySelectorAll('.section-toggle')) {
+  setSectionOpen(btn, localStorage.getItem('section.' + btn.dataset.section) !== '0');
+  btn.onclick = () => setSectionOpen(btn, btn.getAttribute('aria-expanded') !== 'true');
+}
+
 document.getElementById('expandToggle').onclick = () => {
   expanded = !expanded;
   localStorage.setItem('expanded', expanded ? '1' : '0');
@@ -362,15 +437,35 @@ function addProgramOption(parent, p, selected) {
   parent.appendChild(opt);
 }
 
-// Every program, in the server's order: Warm, Daylight, Color, then Color fade and any added since.
+// The dropdown: Color first (the device's own picker), then the colour presets and the programs, each
+// in its own group. Each group is left out when it's empty.
 function addProgramOptions(select, selected) {
-  for (const p of programs) addProgramOption(select, p, selected);
+  const add = (parent, p) => addProgramOption(parent, p, selected);
+  const colour = programs.find((p) => p.id === 'color');
+  if (colour) add(select, colour);
+  const groups = [
+    ['Presets', programs.filter((p) => p.type === 'color' && p.id !== 'color' && (p.enabled !== false || p.id === selected))],
+    ['Programs', programs.filter((p) => isFadeType(p.type))],
+  ];
+  for (const [label, items] of groups) {
+    if (items.length === 0) continue;
+    const group = document.createElement('optgroup');
+    group.label = label;
+    for (const p of items) add(group, p);
+    select.appendChild(group);
+  }
 }
 
-// The type ('color' or 'colorfade') of a program from the server's list, or null if unknown.
+// The type ('color', 'colorfade' or 'colorsweep') of a program from the server's list, or null if unknown.
 function programType(id) {
   const p = programs.find((x) => x.id === id);
   return p ? p.type : null;
+}
+
+// Color fade and Color sweep both run a loop on the device, so both own the colour: a device on one
+// of them has its colour picker disabled.
+function isFadeType(type) {
+  return type === 'colorfade' || type === 'colorsweep';
 }
 
 async function loadPrograms() {
@@ -381,7 +476,7 @@ async function loadPrograms() {
 async function refreshProgramNames() {
   try {
     programs = await api('GET', '/api/programs');
-    renderFades();
+    renderEffects();
     await loadDevices();
   } catch (e) { notify(e.message); }
 }
@@ -602,14 +697,15 @@ function attachColourWheel(el, state, onInput, onCommit) {
 // wheel and a brightness slider. `key` remembers which panels are open, so the refresh keeps them
 // open. onCommit(rgb) runs when the user lets go of the wheel or the slider.
 const openColourPanels = new Set();
-function setupColourControl(card, swatch, key, rgb, disabled, onCommit) {
+function setupColourControl(swatch, key, rgb, disabled, onCommit) {
   const state = wheelFromRgb(rgb);
   const panel = document.createElement('div');
   panel.className = 'colour-panel';
   panel.innerHTML =
     '<div class="colour-wheel" role="application" aria-label="Colour wheel" tabindex="0"><span class="shade"></span><span class="rgb-readout"></span><span class="hue-dot"></span></div>' +
     '<input type="range" min="0" max="100" aria-label="Brightness">';
-  card.querySelector('.control-row').after(panel);
+  // The panel opens under this swatch's own row, so a card with more than one colour (a sweep) works.
+  swatch.closest('.control-row').after(panel);
   const wheel = panel.querySelector('.colour-wheel');
   const shade = panel.querySelector('.shade');
   const readout = panel.querySelector('.rgb-readout');
@@ -670,7 +766,7 @@ function setupColourControl(card, swatch, key, rgb, disabled, onCommit) {
   return { setDisabled };
 }
 
-let fades = []; // full preset objects: {id, name, startHue, speedSec, brightness, reverse}
+let fades = []; // full preset objects: fades {id, name, startHue, speedSec, brightness, reverse}, sweeps {id, name, startRgb, endRgb, speedSec, brightness}, colour programs {id, name, rgb}
 
 // A group's displayed program/color is its own remembered intent, not something derived
 // by sampling or requiring agreement from its current members - a device can belong to
@@ -695,6 +791,11 @@ async function loadGroupIntent() {
 // running this exact preset. Cheap and non-destructive on purpose: it only touches the chip
 // (not a full renderFades()), so it can run every poll tick without interrupting someone
 // mid-drag on a Speed/Brightness slider.
+// The colour a preset begins on: a sweep's start colour, or a fade's start hue at full saturation.
+function startRgbOf(p) {
+  return p.type === 'colorsweep' ? p.startRgb : hexToRgbObj(hexFromHue(p.startHue));
+}
+
 // Each preset's power button (at the right of its Start row). It shows the colour of a running
 // controller and is lit while every reachable controller running the preset is on. With nothing
 // running the preset there's nothing to switch, so it's disabled.
@@ -708,7 +809,7 @@ function updateFadePowerButtons() {
     const sample = running.find((d) => d.color);
     // Always the current colour; with nothing running, the Start colour the preset would begin on.
     const preset = fades.find((p) => p.id === fadeId);
-    const shown = sample ? sample.color : preset ? hexToRgbObj(hexFromHue(preset.startHue)) : null;
+    const shown = sample ? sample.color : preset ? startRgbOf(preset) : null;
     setPowerLit(btn, on, shown);
     btn.disabled = running.length === 0;
     btn.setAttribute('aria-pressed', String(on));
@@ -723,14 +824,138 @@ async function updateFade(id, patch) {
     if (idx !== -1) fades[idx] = updated;
   } catch (e) {
     notify(e.message);
-    renderFades(); // revert any optimistic UI back to the last-known-good settings
+    renderEffects(); // revert any optimistic UI back to the last-known-good settings
   }
 }
 
-// A colour program (Warm and Daylight are built in; these are yours): its name, rename and delete,
-// and a swatch that opens the wheel. Its colour is what every device running it shows, so changing
-// it updates them straight away.
-function renderColourProgram(p) {
+// A colour preset in the Presets section. Built-in ones (Warm, Daylight, the colours) are fixed: their
+// colour shows, with no wheel, rename or delete. Ones the admin added get all of those. A preset's
+// colour is what every device running it shows, so changing it updates them straight away.
+// The ↻ on every program: applies it again to the devices running it. A colour preset resends its colour;
+// a fade or sweep starts over from its beginning.
+function addReloadButton(card, id) {
+  const row = card.querySelector('.row');
+  const btn = document.createElement('button');
+  btn.className = 'icon reload';
+  btn.textContent = '↻';
+  btn.title = 'Reload: apply this program again to the devices running it';
+  btn.setAttribute('aria-label', 'Reload program');
+  btn.onclick = async () => {
+    try {
+      await api('POST', '/api/fades/' + encodeURIComponent(id) + '/reload', {});
+      await loadDevices();
+      updateFadePowerButtons();
+    } catch (e) { notify(e.message); }
+  };
+  row.insertBefore(btn, row.querySelector('.rename'));
+}
+
+function renderPreset(p) {
+  const card = document.createElement('div');
+  card.className = 'card' + (p.enabled === false ? ' disabled' : '');
+  card.dataset.presetId = p.id;
+  card.innerHTML =
+    '<div class="row">' +
+      '<strong style="flex:1"></strong>' +
+      '<label class="chip adjust-chip" hidden><input type="checkbox"> <span>Adjustable</span></label>' +
+      '<label class="chip enabled-chip" hidden><input type="checkbox"> <span>In picker</span></label>' +
+      '<button class="icon rename invisible">✎</button>' +
+      '<button class="icon danger delete invisible" aria-label="Delete preset">−</button>' +
+    '</div>' +
+    '<div class="control-row" style="margin-top:8px">' +
+      '<span class="slider-label">Colour</span>' +
+      '<span></span>' +
+      '<span></span>' +
+      '<button class="swatch" aria-label="Preset colour" aria-expanded="false"></button>' +
+      '<span></span>' +
+    '</div>';
+  card.querySelector('strong').textContent = p.name;
+  addReloadButton(card, p.id);
+  const renameBtn = card.querySelector('.rename');
+  const delBtn = card.querySelector('.delete');
+  const swatch = card.querySelector('button.swatch');
+  const adjustChip = card.querySelector('.adjust-chip');
+  const adjustBox = adjustChip.querySelector('input');
+  const enabledChip = card.querySelector('.enabled-chip');
+  const enabledBox = enabledChip.querySelector('input');
+
+  // Admin only. The primaries have a fixed colour, so they get no Adjustable tick.
+  adjustChip.hidden = !adminMode || p.fixed;
+  adjustBox.checked = p.adjustable === true;
+  adjustBox.onchange = async () => {
+    try {
+      await api('POST', '/api/fades/' + encodeURIComponent(p.id), { adjustable: adjustBox.checked });
+      await refreshProgramNames();
+    } catch (e) {
+      adjustBox.checked = !adjustBox.checked;
+      notify(e.message);
+    }
+  };
+
+  // Admin only: whether the preset appears in the dropdown at all.
+  enabledChip.hidden = !adminMode;
+  enabledBox.checked = p.enabled !== false;
+  enabledBox.onchange = async () => {
+    try {
+      await api('POST', '/api/fades/' + encodeURIComponent(p.id), { enabled: enabledBox.checked });
+      await refreshProgramNames();
+    } catch (e) {
+      enabledBox.checked = !enabledBox.checked;
+      notify(e.message);
+    }
+  };
+
+  // Built-in presets keep their names and can't be deleted; the admin's own can be renamed and deleted.
+  if (p.builtin) {
+    renameBtn.hidden = true;
+    delBtn.hidden = true;
+  } else {
+    renameBtn.classList.toggle('invisible', !adminMode);
+    renameBtn.onclick = async () => {
+      const name = prompt('Preset name:', p.name);
+      if (name === null) return;
+      try {
+        await api('POST', '/api/fades/' + encodeURIComponent(p.id), { name });
+        await refreshProgramNames();
+      } catch (e) { notify(e.message); }
+    };
+    delBtn.classList.toggle('invisible', !adminMode);
+    delBtn.onclick = async () => {
+      if (!confirm('Delete preset "' + p.name + '"? Devices using it switch to Color.')) return;
+      try {
+        await api('DELETE', '/api/fades/' + encodeURIComponent(p.id));
+        await refreshProgramNames();
+      } catch (e) { notify(e.message); }
+    };
+  }
+
+  // A fixed colour (the primaries, or a preset with Adjustable off) shows its colour with no wheel.
+  if (p.fixed || !p.adjustable) {
+    swatch.classList.add('fixed');
+    swatch.style.setProperty('--swatch', rgbCss(p.rgb));
+    swatch.title = rgbText(p.rgb);
+  } else {
+    setupColourControl(swatch, 'prog:' + p.id, p.rgb, false, async (rgb) => {
+      try {
+        await api('POST', '/api/fades/' + encodeURIComponent(p.id), { rgb });
+        await refreshProgramNames();
+      } catch (e) { notify(e.message); }
+    });
+  }
+  return card;
+}
+
+function renderPresets() {
+  const el = document.getElementById('presets');
+  el.innerHTML = '';
+  for (const p of programs) {
+    if (p.type === 'color' && p.id !== 'color' && (adminMode || p.enabled !== false)) el.appendChild(renderPreset(p));
+  }
+}
+
+// A Color sweep: a start colour and an end colour, blended back and forth between them. Its Start row
+// has the power button, as a Color fade does. Both colours, the speed and the brightness apply live.
+function renderSweepCard(p) {
   const card = document.createElement('div');
   card.className = 'card';
   card.dataset.fadeId = p.id;
@@ -740,16 +965,57 @@ function renderColourProgram(p) {
       '<button class="icon rename invisible">✎</button>' +
       '<button class="icon danger delete invisible" aria-label="Delete program">−</button>' +
     '</div>' +
-    '<div class="control-row" style="margin-top:8px">' +
-      '<span class="slider-label">Colour</span>' +
+    '<div class="control-row colour-row" style="margin-top:8px">' +
+      '<span class="slider-label">Start</span>' +
+      '<button class="swatch" aria-label="Start colour" aria-expanded="false"></button>' +
+      '<span></span>' +
+      '<button class="power" aria-label="Power for devices running this program" disabled></button>' +
+    '</div>' +
+    '<div class="control-row colour-row" style="margin-top:4px">' +
+      '<span class="slider-label">End</span>' +
+      '<button class="swatch" aria-label="End colour" aria-expanded="false"></button>' +
       '<span></span>' +
       '<span></span>' +
-      '<button class="swatch" aria-label="Program colour" aria-expanded="false"></button>' +
-      '<span></span>' +
+    '</div>' +
+    '<div class="row" style="margin-top:4px">' +
+      '<span class="slider-label">Speed</span>' +
+      '<input type="range" min="10" max="600" step="10">' +
+      '<span class="slider-value"></span>' +
+    '</div>' +
+    '<div class="row" style="margin-top:4px">' +
+      '<span class="slider-label">Brightness</span>' +
+      '<input type="range" min="0" max="100" step="1">' +
+      '<span class="slider-value"></span>' +
     '</div>';
   card.querySelector('strong').textContent = p.name;
   const renameBtn = card.querySelector('.rename');
   const delBtn = card.querySelector('.delete');
+  const [startSwatch, endSwatch] = card.querySelectorAll('button.swatch');
+  const powerBtn = card.querySelector('button.power');
+  const [speedInput, brightInput] = card.querySelectorAll('input[type=range]');
+  const [speedValue, brightValue] = card.querySelectorAll('.slider-value');
+  powerBtn.innerHTML = POWER_ICON;
+
+  // Each colour gets the same wheel a device has. A change is saved when the user lets go of it.
+  setupColourControl(startSwatch, 'sweep:start:' + p.id, p.startRgb, false, async (rgb) => {
+    await updateFade(p.id, { startRgb: rgb });
+    updateFadePowerButtons(); // the power button shows the start colour while nothing is running
+  });
+  setupColourControl(endSwatch, 'sweep:end:' + p.id, p.endRgb, false, async (rgb) => {
+    await updateFade(p.id, { endRgb: rgb });
+    updateFadePowerButtons();
+  });
+
+  speedInput.value = p.speedSec;
+  speedValue.textContent = p.speedSec + 's/cycle';
+  speedInput.oninput = () => { speedValue.textContent = speedInput.value + 's/cycle'; };
+  speedInput.onchange = () => updateFade(p.id, { speedSec: Number(speedInput.value) });
+
+  brightInput.value = p.brightness;
+  brightValue.textContent = p.brightness + '%';
+  brightInput.oninput = () => { brightValue.textContent = brightInput.value + '%'; };
+  brightInput.onchange = () => updateFade(p.id, { brightness: Number(brightInput.value) });
+
   renameBtn.classList.toggle('invisible', !adminMode);
   renameBtn.onclick = async () => {
     const name = prompt('Program name:', p.name);
@@ -757,6 +1023,7 @@ function renderColourProgram(p) {
     await updateFade(p.id, { name });
     await refreshProgramNames();
   };
+
   delBtn.classList.toggle('invisible', !adminMode);
   delBtn.onclick = async () => {
     if (!confirm('Delete program "' + p.name + '"? Devices using it switch to Color.')) return;
@@ -765,25 +1032,22 @@ function renderColourProgram(p) {
       await refreshProgramNames();
     } catch (e) { notify(e.message); }
   };
-  const swatch = card.querySelector('button.swatch');
-  setupColourControl(card, swatch, 'prog:' + p.id, p.rgb, false, async (rgb) => {
-    try {
-      const updated = await api('POST', '/api/fades/' + encodeURIComponent(p.id), { rgb });
-      p.rgb = updated.rgb;
-      await loadDevices();
-    } catch (e) { notify(e.message); }
-  });
+  addReloadButton(card, p.id);
+  card.appendChild(modifiersBlock(p));
   return card;
 }
 
-function renderFades() {
+// The Programs section: a card for each fade and sweep, each with its modifiers. Colour presets are
+// drawn by renderPresets instead.
+function renderPrograms() {
   const el = document.getElementById('fades');
   el.innerHTML = '';
   for (const p of fades) {
-    if (p.type === 'color') {
-      el.appendChild(renderColourProgram(p));
+    if (p.type === 'colorsweep') {
+      el.appendChild(renderSweepCard(p));
       continue;
     }
+    if (p.type !== 'colorfade') continue;
     const card = document.createElement('div');
     card.className = 'card';
     card.dataset.fadeId = p.id;
@@ -864,19 +1128,92 @@ function renderFades() {
       if (!confirm('Delete fade preset "' + p.name + '"? Devices using it switch to Color.')) return;
       try {
         fades = await api('DELETE', '/api/fades/' + encodeURIComponent(p.id));
-        renderFades();
         programs = await api('GET', '/api/programs');
+        renderEffects();
         await loadDevices(); // devices that were on this preset are now back on 'color'
       } catch (e) { notify(e.message); }
     };
 
+    card.appendChild(modifiersBlock(p));
+    addReloadButton(card, p.id);
     el.appendChild(card);
   }
   document.getElementById('addFadeBtn').hidden = !adminMode;
   if (!adminMode) document.getElementById('addProgramChoice').hidden = true;
 }
 
-// "+" offers the program types inline. The new program gets a generated name; rename it with the pencil.
+// The whole Effects block: the colour presets, then the programs. Anything that adds, renames or
+// deletes a preset or program redraws both, since the dropdowns and the cards depend on each other.
+function renderEffects() {
+  renderPresets();
+  renderPrograms();
+  document.getElementById('addPresetBtn').hidden = !adminMode;
+}
+
+// The modifiers on a fade or sweep: Tremolo (brightness) and Chroma (saturation). Collapsed by default,
+// and the open state is remembered across redraws, like the colour panels.
+const openModifierCards = new Set();
+function modifiersBlock(p) {
+  const box = document.createElement('details');
+  box.className = 'modifiers';
+  box.open = openModifierCards.has(p.id);
+  box.ontoggle = () => {
+    if (box.open) openModifierCards.add(p.id);
+    else openModifierCards.delete(p.id);
+  };
+  const summary = document.createElement('summary');
+  summary.textContent = 'Modifiers';
+  box.appendChild(summary);
+  box.append(modifierGroup(p, 'tremolo', 'Tremolo · brightness'), modifierGroup(p, 'chroma', 'Chroma · saturation'));
+  return box;
+}
+
+// One modifier: a heading, then its three knobs. Each knob saves on release. Depth 0 is off.
+function modifierGroup(p, kind, title) {
+  const group = document.createElement('div');
+  const head = document.createElement('div');
+  head.className = 'modifier-head';
+  head.textContent = title;
+  group.appendChild(head);
+  const mod = p[kind];
+  const save = (patch) => updateFade(p.id, { [kind]: patch });
+  group.append(
+    knob('Frequency', 0.05, 4, 0.05, mod.frequency, (v) => v.toFixed(2) + ' Hz', (v) => save({ frequency: v })),
+    knob('Depth', 0, 100, 1, mod.depth, (v) => (v === 0 ? 'off' : v + '%'), (v) => save({ depth: v })),
+    knob('Slope', 0, 100, 1, mod.slope, (v) => v + '%', (v) => save({ slope: v }))
+  );
+  return group;
+}
+
+// A labelled slider row. fmt turns the value into the text shown beside it; onSave gets the value on release.
+function knob(label, min, max, step, value, fmt, onSave) {
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.style.marginTop = '4px';
+  row.innerHTML = '<span class="slider-label"></span><input type="range"><span class="slider-value"></span>';
+  row.querySelector('.slider-label').textContent = label;
+  const input = row.querySelector('input');
+  const text = row.querySelector('.slider-value');
+  input.min = min;
+  input.max = max;
+  input.step = step;
+  input.value = value;
+  text.textContent = fmt(value);
+  input.oninput = () => { text.textContent = fmt(Number(input.value)); };
+  input.onchange = () => onSave(Number(input.value));
+  return row;
+}
+
+// The Presets "+" adds a colour preset straight away: a generated name, white to start, changed with the
+// wheel and renamed with the pencil.
+document.getElementById('addPresetBtn').onclick = async () => {
+  try {
+    await api('POST', '/api/fades', { type: 'color' });
+    await refreshProgramNames();
+  } catch (e) { notify(e.message); }
+};
+
+// "+" in Programs offers the program types inline. The new program gets a generated name; rename it with the pencil.
 document.getElementById('addFadeBtn').onclick = () => {
   const choice = document.getElementById('addProgramChoice');
   choice.hidden = !choice.hidden;
@@ -894,7 +1231,7 @@ document.getElementById('addProgramChoice').onclick = async (e) => {
 
 async function loadFades() {
   fades = await api('GET', '/api/fades');
-  renderFades();
+  renderEffects();
 }
 
 // ---- Groups -----------------------------------------------------------
@@ -906,7 +1243,7 @@ function renderGroups() {
     const card = document.createElement('div');
     card.className = 'card';
     card.innerHTML =
-      '<div class="control-row">' +
+      '<div class="control-row program-row">' +
         '<div class="name-stack"><strong></strong><span class="group-status"></span></div>' +
         '<button class="power" aria-label="Power"></button>' +
         '<select class="program"></select>' +
@@ -938,7 +1275,7 @@ function renderGroups() {
     powerB.disabled = reachableMembers.length === 0;
     powerB.setAttribute('aria-pressed', String(groupOn));
     powerB.onclick = () => act('/api/groups/' + encodeURIComponent(g) + '/power', { on: !groupOn });
-    setupColourControl(card, swatch, 'grp:' + g, groupRgb, false, (rgb) => {
+    setupColourControl(swatch, 'grp:' + g, groupRgb, false, (rgb) => {
       lastGroupColor.set(g, rgbToHex(rgb));
       act('/api/groups/' + encodeURIComponent(g) + '/color', { r: rgb.r, g: rgb.g, b: rgb.b });
     });
@@ -1038,7 +1375,7 @@ function renderDevices() {
     const unreachable = isUnreachable(d);
     card.className = 'card' + (unreachable ? ' offline' : '');
     card.innerHTML =
-      '<div class="control-row">' +
+      '<div class="control-row program-row">' +
         '<strong></strong>' +
         '<button class="power" aria-label="Power"></button>' +
         '<select class="program"></select>' +
@@ -1068,7 +1405,7 @@ function renderDevices() {
     setPowerLit(powerBtn, lit, d.color);
     powerBtn.setAttribute('aria-pressed', String(lit));
     powerBtn.onclick = () => act('/api/devices/' + d.mac + '/power', { on: !lit });
-    const colourCtl = setupColourControl(card, swatch, 'dev:' + d.mac, d.color, programType(d.program) === 'colorfade', (rgb) =>
+    const colourCtl = setupColourControl(swatch, 'dev:' + d.mac, d.color, isFadeType(programType(d.program)), (rgb) =>
       act('/api/devices/' + d.mac + '/color', { r: rgb.r, g: rgb.g, b: rgb.b })
     );
 
@@ -1079,7 +1416,7 @@ function renderDevices() {
       try {
         const updated = await api('POST', '/api/devices/' + d.mac + '/program', { program: programSelect.value });
         d.program = updated.program;
-        colourCtl.setDisabled(programType(updated.program) === 'colorfade');
+        colourCtl.setDisabled(isFadeType(programType(updated.program)));
         await loadDevices(); // shows the colour a colour program just set
       } catch (e) {
         programSelect.value = previous;
@@ -1214,14 +1551,24 @@ async function loadDevices() {
 
 const adminToggle = document.getElementById('adminToggle');
 adminToggle.checked = adminMode;
+document.getElementById('serverRestart').hidden = !adminMode;
 adminToggle.onchange = () => {
   adminMode = adminToggle.checked;
+  document.getElementById('serverRestart').hidden = !adminMode;
   disarmRemove();
   localStorage.setItem('adminMode', adminMode ? '1' : '0');
   renderTitle();
-  renderFades();
+  renderEffects();
   renderGroups();
   renderDevices();
+};
+
+document.getElementById('serverRestart').onclick = async () => {
+  if (!confirm('Restart the LED server? The page reconnects by itself when it is back.')) return;
+  try {
+    await api('POST', '/api/restart', {});
+    notify('Restarting the server. The page reconnects when it is back.');
+  } catch (e) { notify(e.message); }
 };
 
 document.getElementById('rescan').onclick = async () => {
