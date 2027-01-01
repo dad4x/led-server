@@ -55,12 +55,15 @@ const BUILTIN_COLOUR_PROGRAMS = [
 const MODIFIER_FREQ_MIN = 0.05; // cycles per second
 const MODIFIER_FREQ_MAX = 4;
 const DEFAULT_MODIFIER = { frequency: 1, depth: 0, slope: 0 }; // depth and slope are 0-100
-const FADE_SPEED_MIN = 10; // seconds per revolution (or per sweep cycle), fastest allowed
+const FADE_SPEED_MIN = 1; // seconds per revolution, per sweep cycle, or per RGB cycle colour, fastest allowed
 const FADE_SPEED_MAX = 600; // seconds per revolution (or per sweep cycle), slowest allowed
 const DEFAULT_FADE_SETTINGS = { startHue: 0, speedSec: 20, brightness: 100, reverse: false };
 // A Color sweep's colours by default: red to blue. Its speed and brightness default as a fade's do.
 const DEFAULT_SWEEP_COLOURS = { startRgb: { r: 255, g: 0, b: 0 }, endRgb: { r: 0, g: 0, b: 255 } };
-const FADE_TYPES = ['colorfade', 'colorsweep']; // programs that run a loop on the device
+const FADE_TYPES = ['colorfade', 'colorsweep', 'colorcycle']; // programs that run a loop on the device
+// An RGB cycle steps through these colours, holding each for its interval. They are fixed.
+const CYCLE_COLOURS = [{ r: 255, g: 0, b: 0 }, { r: 0, g: 255, b: 0 }, { r: 0, g: 0, b: 255 }];
+const DEFAULT_CYCLE_SETTINGS = { intervalSec: 2, brightness: 100 };
 
 function clampFadeSettings(raw) {
   const speedSec = Number((raw || {}).speedSec);
@@ -90,6 +93,18 @@ function clampSweepSettings(raw) {
     startRgb: clampRgb((raw || {}).startRgb, DEFAULT_SWEEP_COLOURS.startRgb),
     endRgb: clampRgb((raw || {}).endRgb, DEFAULT_SWEEP_COLOURS.endRgb),
     speedSec,
+    brightness,
+  };
+}
+
+// An RGB cycle keeps an interval (seconds per colour) and a brightness. It has no colours of its own.
+function clampCycleSettings(raw) {
+  const { brightness } = clampFadeSettings(raw);
+  const intervalSec = Number((raw || {}).intervalSec);
+  return {
+    intervalSec: Number.isFinite(intervalSec)
+      ? Math.min(FADE_SPEED_MAX, Math.max(FADE_SPEED_MIN, intervalSec))
+      : DEFAULT_CYCLE_SETTINGS.intervalSec,
     brightness,
   };
 }
@@ -171,7 +186,7 @@ function programList() {
 
 // Next free name for a new program: the type's base name, then 2, 3, ... ("Color 2", "Color fade 2").
 function nextProgramName(type) {
-  const base = { color: 'Color', colorfade: 'Color fade', colorsweep: 'Color sweep' }[type];
+  const base = { color: 'Color', colorfade: 'Color fade', colorsweep: 'Color sweep', colorcycle: 'RGB cycle' }[type];
   const taken = new Set(programList().map((p) => p.name.toLowerCase()));
   if (!taken.has(base.toLowerCase())) return base;
   for (let n = 2; ; n++) {
@@ -200,13 +215,15 @@ function loadProgram(p) {
     };
   }
   if (p.type === 'colorsweep') return { type: 'colorsweep', name, ...clampSweepSettings(p), ...clampModulation(p) };
+  if (p.type === 'colorcycle') return { type: 'colorcycle', name, ...clampCycleSettings(p), ...clampModulation(p) };
   return { type: 'colorfade', name, ...clampFadeSettings(p), ...clampModulation(p) };
 }
 
 // Registry (saved to devices.json): { "<MAC>": { name, groups, ip, program }, "__groups__": [...],
 // "__title__": "...", "__fades__": { <id>: { type: 'color', name, rgb }
 //   or { type: 'colorfade', name, startHue, speedSec, brightness, reverse }
-//   or { type: 'colorsweep', name, startRgb, endRgb, speedSec, brightness } } }
+//   or { type: 'colorsweep', name, startRgb, endRgb, speedSec, brightness }
+//   or { type: 'colorcycle', name, intervalSec, brightness } } }
 let registry = {};
 // Defined group names (devices can belong to any number of these).
 let groupsList = [];
@@ -617,13 +634,15 @@ const lastPowerOn = new Map();
 // Where a fade loop starts, and where re-syncing puts it. A Color fade starts at its start hue.
 // A Color sweep starts at the start colour, which is position 0 of its cycle.
 function fadeStartPosition(p) {
-  return p.type === 'colorsweep' ? 0 : p.startHue;
+  return p.type === 'colorfade' ? p.startHue : 0;
 }
 
 // The position after dtSec seconds. The time that actually passed is used rather than a fixed tick,
 // so a late timer doesn't slow a fade down.
 function advanceFade(p, pos, dtSec) {
   if (p.type === 'colorsweep') return (pos + dtSec / p.speedSec) % 1;
+  // An RGB cycle has three colours, so one full pass of its position takes three intervals.
+  if (p.type === 'colorcycle') return (pos + dtSec / (3 * p.intervalSec)) % 1;
   const step = ((360 * dtSec) / p.speedSec) * (p.reverse ? -1 : 1);
   return (pos + step + 360) % 360;
 }
@@ -631,6 +650,10 @@ function advanceFade(p, pos, dtSec) {
 // The colour at a position, at full brightness and full chroma. Position 0 of a sweep is its start
 // colour, 0.5 is its end colour, and 1 is back at the start.
 function fadeBaseRgb(p, pos) {
+  if (p.type === 'colorcycle') {
+    const c = CYCLE_COLOURS[Math.floor(pos * 3) % 3];
+    return [c.r, c.g, c.b];
+  }
   if (p.type === 'colorsweep') {
     const t = pos < 0.5 ? pos * 2 : (1 - pos) * 2;
     return sweepColour(p.startRgb, p.endRgb, t, 1);
@@ -847,10 +870,10 @@ function colorByte(v) {
 }
 
 // Validators shared by the fade and sweep updates. Each returns the cleaned value or throws a 400.
-function checkSpeed(v) {
+function checkSpeed(v, field = 'speedSec') {
   const s = Number(v);
   if (!Number.isFinite(s) || s < FADE_SPEED_MIN || s > FADE_SPEED_MAX) {
-    throw new HttpError(400, `speedSec must be ${FADE_SPEED_MIN}-${FADE_SPEED_MAX}`);
+    throw new HttpError(400, `${field} must be ${FADE_SPEED_MIN}-${FADE_SPEED_MAX}`);
   }
   return s;
 }
@@ -947,8 +970,8 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST') {
         // A new program is a fade, a sweep or a colour. Its name is generated unless one is given.
         const type = body.type === undefined ? 'colorfade' : body.type;
-        if (!['color', 'colorfade', 'colorsweep'].includes(type)) {
-          throw new HttpError(400, 'type must be color, colorfade or colorsweep');
+        if (!['color', 'colorfade', 'colorsweep', 'colorcycle'].includes(type)) {
+          throw new HttpError(400, 'type must be color, colorfade, colorsweep or colorcycle');
         }
         const name = body.name === undefined ? nextProgramName(type) : validFadeName(body.name);
         if (!name) throw new HttpError(400, 'invalid preset name');
@@ -958,7 +981,9 @@ const server = http.createServer(async (req, res) => {
             ? { type, name, rgb: { r: 255, g: 255, b: 255 }, adjustable: true }
             : type === 'colorsweep'
               ? { type, name, ...clampSweepSettings({}), ...clampModulation({}) }
-              : { type, name, ...DEFAULT_FADE_SETTINGS, ...clampModulation({}) };
+              : type === 'colorcycle'
+                ? { type, name, ...clampCycleSettings({}), ...clampModulation({}) }
+                : { type, name, ...DEFAULT_FADE_SETTINGS, ...clampModulation({}) };
         userPrograms.set(fid, fresh);
         saveRegistry();
         return json(res, 200, listFades());
@@ -1016,6 +1041,26 @@ const server = http.createServer(async (req, res) => {
           const results = await applyToTargets(macs, colorFrame(next.rgb.r, next.rgb.g, next.rgb.b));
           for (const r of results) if (r.ok) lastSentColor.set(r.mac, next.rgb);
         }
+        return json(res, 200, { id, ...next });
+      }
+
+      if (req.method === 'POST' && preset.type === 'colorcycle') {
+        // An RGB cycle takes a name, an interval and a brightness, plus modifiers. Its colours are fixed.
+        if (['speedSec', 'startHue', 'reverse'].some((k) => body[k] !== undefined)) {
+          throw new HttpError(400, 'speedSec, start hue and reverse do not apply to an RGB cycle; use intervalSec');
+        }
+        const next = { ...preset };
+        if (body.name !== undefined) {
+          const name = validFadeName(body.name);
+          if (!name) throw new HttpError(400, 'invalid preset name');
+          next.name = name;
+        }
+        if (body.intervalSec !== undefined) next.intervalSec = checkSpeed(body.intervalSec, 'intervalSec');
+        if (body.brightness !== undefined) next.brightness = checkBrightness(body.brightness);
+        if (body.tremolo !== undefined) next.tremolo = patchModifier(next.tremolo, body.tremolo, 'tremolo');
+        if (body.chroma !== undefined) next.chroma = patchModifier(next.chroma, body.chroma, 'chroma');
+        userPrograms.set(id, next);
+        saveRegistry();
         return json(res, 200, { id, ...next });
       }
 

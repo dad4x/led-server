@@ -91,6 +91,9 @@
   .control-row.colour-row > * { width: auto; }
   .control-row.colour-row > button.swatch { width: 48px; }
   .control-row.colour-row > button.power { grid-column: 4; width: 40px; }
+  .control-row.cycle-row { grid-template-columns: 64px minmax(0, 1fr) 44px; }
+  .cycle-chips { display: flex; gap: 6px; align-items: center; }
+  .cycle-chip { width: 28px; height: 28px; border-radius: 6px; background: var(--c); box-shadow: 0 0 0 2px #333; }
   /* A built-in preset's colour shows but can't be picked, so its swatch has no pointer. */
   button.swatch.fixed { cursor: default; }
   .section-head h3 { font-size: .9rem; color: #aaa; margin: 0; font-weight: 600; }
@@ -183,6 +186,7 @@
   <span class="slider-label">New program:</span>
   <button data-type="colorfade">Color fade</button>
   <button data-type="colorsweep">Color sweep</button>
+  <button data-type="colorcycle">RGB cycle</button>
   <button data-type="cancel">Cancel</button>
 </div>
 <div id="fades"></div>
@@ -456,16 +460,16 @@ function addProgramOptions(select, selected) {
   }
 }
 
-// The type ('color', 'colorfade' or 'colorsweep') of a program from the server's list, or null if unknown.
+// The type ('color', 'colorfade', 'colorsweep' or 'colorcycle') of a program from the server's list, or null if unknown.
 function programType(id) {
   const p = programs.find((x) => x.id === id);
   return p ? p.type : null;
 }
 
-// Color fade and Color sweep both run a loop on the device, so both own the colour: a device on one
-// of them has its colour picker disabled.
+// Color fade, Color sweep and RGB cycle all run a loop on the device, so they own the colour: a device on
+// one of them has its colour picker disabled.
 function isFadeType(type) {
-  return type === 'colorfade' || type === 'colorsweep';
+  return type === 'colorfade' || type === 'colorsweep' || type === 'colorcycle';
 }
 
 async function loadPrograms() {
@@ -793,6 +797,7 @@ async function loadGroupIntent() {
 // mid-drag on a Speed/Brightness slider.
 // The colour a preset begins on: a sweep's start colour, or a fade's start hue at full saturation.
 function startRgbOf(p) {
+  if (p.type === 'colorcycle') return { r: 255, g: 0, b: 0 }; // an RGB cycle starts on red
   return p.type === 'colorsweep' ? p.startRgb : hexToRgbObj(hexFromHue(p.startHue));
 }
 
@@ -979,7 +984,7 @@ function renderSweepCard(p) {
     '</div>' +
     '<div class="row" style="margin-top:4px">' +
       '<span class="slider-label">Speed</span>' +
-      '<input type="range" min="10" max="600" step="10">' +
+      '<input type="range" min="1" max="600" step="1">' +
       '<span class="slider-value"></span>' +
     '</div>' +
     '<div class="row" style="margin-top:4px">' +
@@ -1037,6 +1042,76 @@ function renderSweepCard(p) {
   return card;
 }
 
+// An RGB cycle: red, green and blue in turn, each held for its interval. It's for testing and debugging,
+// so its colours are fixed and its interval can go down to a second.
+function renderCycleCard(p) {
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.dataset.fadeId = p.id;
+  card.innerHTML =
+    '<div class="row">' +
+      '<strong style="flex:1"></strong>' +
+      '<button class="icon rename invisible">✎</button>' +
+      '<button class="icon danger delete invisible" aria-label="Delete program">−</button>' +
+    '</div>' +
+    '<div class="control-row cycle-row" style="margin-top:8px">' +
+      '<span class="slider-label">Colours</span>' +
+      '<div class="cycle-chips">' +
+        '<span class="cycle-chip" style="--c:#f00"></span>' +
+        '<span class="cycle-chip" style="--c:#0f0"></span>' +
+        '<span class="cycle-chip" style="--c:#00f"></span>' +
+      '</div>' +
+      '<button class="power" aria-label="Power for devices running this program" disabled></button>' +
+    '</div>' +
+    '<div class="row" style="margin-top:4px">' +
+      '<span class="slider-label">Interval</span>' +
+      '<input type="range" min="1" max="600" step="1">' +
+      '<span class="slider-value"></span>' +
+    '</div>' +
+    '<div class="row" style="margin-top:4px">' +
+      '<span class="slider-label">Brightness</span>' +
+      '<input type="range" min="0" max="100" step="1">' +
+      '<span class="slider-value"></span>' +
+    '</div>';
+  card.querySelector('strong').textContent = p.name;
+  const renameBtn = card.querySelector('.rename');
+  const delBtn = card.querySelector('.delete');
+  const powerBtn = card.querySelector('button.power');
+  const [intervalInput, brightInput] = card.querySelectorAll('input[type=range]');
+  const [intervalValue, brightValue] = card.querySelectorAll('.slider-value');
+  powerBtn.innerHTML = POWER_ICON;
+
+  intervalInput.value = p.intervalSec;
+  intervalValue.textContent = p.intervalSec + 's/colour';
+  intervalInput.oninput = () => { intervalValue.textContent = intervalInput.value + 's/colour'; };
+  intervalInput.onchange = () => updateFade(p.id, { intervalSec: Number(intervalInput.value) });
+
+  brightInput.value = p.brightness;
+  brightValue.textContent = p.brightness + '%';
+  brightInput.oninput = () => { brightValue.textContent = brightInput.value + '%'; };
+  brightInput.onchange = () => updateFade(p.id, { brightness: Number(brightInput.value) });
+
+  renameBtn.classList.toggle('invisible', !adminMode);
+  renameBtn.onclick = async () => {
+    const name = prompt('Program name:', p.name);
+    if (name === null) return;
+    await updateFade(p.id, { name });
+    await refreshProgramNames();
+  };
+
+  delBtn.classList.toggle('invisible', !adminMode);
+  delBtn.onclick = async () => {
+    if (!confirm('Delete program "' + p.name + '"? Devices using it switch to Color.')) return;
+    try {
+      fades = await api('DELETE', '/api/fades/' + encodeURIComponent(p.id));
+      await refreshProgramNames();
+    } catch (e) { notify(e.message); }
+  };
+  addReloadButton(card, p.id);
+  card.appendChild(modifiersBlock(p));
+  return card;
+}
+
 // The Programs section: a card for each fade and sweep, each with its modifiers. Colour presets are
 // drawn by renderPresets instead.
 function renderPrograms() {
@@ -1045,6 +1120,10 @@ function renderPrograms() {
   for (const p of fades) {
     if (p.type === 'colorsweep') {
       el.appendChild(renderSweepCard(p));
+      continue;
+    }
+    if (p.type === 'colorcycle') {
+      el.appendChild(renderCycleCard(p));
       continue;
     }
     if (p.type !== 'colorfade') continue;
@@ -1066,7 +1145,7 @@ function renderPrograms() {
       '</div>' +
       '<div class="row" style="margin-top:4px">' +
         '<span class="slider-label">Speed</span>' +
-        '<input type="range" min="10" max="600" step="10">' +
+        '<input type="range" min="1" max="600" step="1">' +
         '<span class="slider-value"></span>' +
       '</div>' +
       '<div class="row" style="margin-top:4px">' +
